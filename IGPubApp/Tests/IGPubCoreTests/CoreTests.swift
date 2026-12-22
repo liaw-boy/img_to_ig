@@ -553,6 +553,57 @@ final class TransportGuardTests: XCTestCase {
         XCTAssertNoThrow(try cfg().checkStorageTransport())
     }
 
+    func testUnreadableLedgerStopsAndIsNeverOverwritten() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let u = dir.appendingPathComponent("p.json")
+        for bad in ["", "{broken", "[]", #"{"published": []}"#] {
+            try Data(bad.utf8).write(to: u)
+            let l = Ledger(url: u)
+            XCTAssertThrowsError(try l.checkUsable(), bad)
+            XCTAssertThrowsError(try l.add(digest: "abc", mediaId: "1", name: "a.jpg"), bad)
+            XCTAssertEqual(try String(contentsOf: u, encoding: .utf8), bad)
+        }
+        try Data(#"{"published": {"abc": {"media_id": "1"}}}"#.utf8).write(to: u)
+        let l = Ledger(url: u)
+        try Data("{broken".utf8).write(to: u)
+        XCTAssertThrowsError(try l.checkUsable())   // damaged while the app is open
+        XCTAssertTrue(l.has("abc"))
+    }
+
+    func testUnreachableLedgerIsNotAFirstRun() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let u = dir.appendingPathComponent("p.json")
+        XCTAssertNoThrow(try Ledger(url: u).checkUsable())      // first run
+        try FileManager.default.createSymbolicLink(atPath: u.path, withDestinationPath: "/nonexistent/p.json")
+        XCTAssertThrowsError(try Ledger(url: u).checkUsable())  // the drive it points to is not mounted
+    }
+
+    func testAddKeepsRowsAnotherInstanceWrote() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let u = dir.appendingPathComponent("p.json")
+        let a = Ledger(url: u), b = Ledger(url: u)
+        try b.add(digest: "bbb", mediaId: "2", name: "b.jpg")
+        try a.add(digest: "aaa", mediaId: "1", name: "a.jpg")
+        let c = Ledger(url: u)
+        XCTAssertTrue(c.has("aaa") && c.has("bbb"))
+    }
+
+    func testLegacyLedgerThatCannotMoveStopsPublishing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = dir.appendingPathComponent("old.json"), blocker = dir.appendingPathComponent("file")
+        try Data(#"{"published": {}}"#.utf8).write(to: old)
+        try Data().write(to: blocker)
+        XCTAssertThrowsError(try Ledger(url: blocker.appendingPathComponent("p.json"), legacy: old).checkUsable())
+        XCTAssertNoThrow(try Ledger(url: dir.appendingPathComponent("p.json"), legacy: old).checkUsable())
+    }
+
     func testLegacyLedgerMovesOnce() throws {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1206,24 +1257,49 @@ final class AuditFollowUpTests: XCTestCase {
 
     func testAPublishedPostIsNeverReportedAsFailedBecauseTheLedgerCouldNotBeWritten() async throws {
         let f = try tempJPEG()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
         let http = FakeHTTP { method, url, _ in
             if method == "PUT" { return (200, Data()) }
             if method == "DELETE" { return (204, Data()) }
-            if url.absoluteString.hasSuffix("/media_publish") { return (200, Data(#"{"id":"900"}"#.utf8)) }
+            if url.absoluteString.hasSuffix("/media_publish") {
+                // The ledger folder becomes a regular FILE once the post is out, so writing the ledger must fail.
+                try? FileManager.default.removeItem(at: dir)
+                try? Data("x".utf8).write(to: dir)
+                return (200, Data(#"{"id":"900"}"#.utf8))
+            }
             if url.absoluteString.contains("/media") { return (200, Data(#"{"id":"500"}"#.utf8)) }
             return (200, Data(#"{"status_code":"FINISHED"}"#.utf8))
         }
-        // The ledger lives under a regular FILE, so writing it must fail.
-        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data("x".utf8).write(to: blocker)
+        let ledger = Ledger(url: dir.appendingPathComponent("p.json"))
         let p = Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: http, sleep: { _ in }),
                           storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: http),
-                          ledger: Ledger(url: blocker.appendingPathComponent("p.json")))
+                          ledger: ledger)
         final class Lines: @unchecked Sendable { var all: [String] = [] }
         var lines: [String] = []
         let ids = try await p.publishSingles([PublishItem(url: f, digest: try Files.sha256(f), caption: "")], log: { lines.append($0) })
         XCTAssertEqual(ids, ["900"])                                       // success is reported
         XCTAssertTrue(lines.contains { $0.hasPrefix("警告") })              // with a warning, so nobody posts it twice
+        ledger.reload()
+        XCTAssertTrue(ledger.has(try Files.sha256(f)))                     // and the app still knows
+
+        // Two photos: the second one is not sent once the first could not be recorded.
+        try FileManager.default.removeItem(at: dir)
+        let g = try tempJPEG("b.jpg", bytes: [0xFF, 0xD8, 0xFF, 0xE0, 9])
+        http.calls = []
+        do {
+            _ = try await p.publishSingles([f, g].map { PublishItem(url: $0, digest: try Files.sha256($0), caption: "") }, log: { _ in })
+            XCTFail("must stop")
+        } catch {}
+        XCTAssertEqual(http.calls.filter { $0.url.hasSuffix("/media_publish") }.count, 1)
+
+        // Nothing goes out at all when the ledger cannot be written from the start.
+        http.calls = []
+        do {
+            _ = try await p.publishSingles([PublishItem(url: g, digest: try Files.sha256(g), caption: "")], log: { _ in })
+            XCTFail("must stop")
+        } catch {}
+        XCTAssertTrue(http.calls.isEmpty)
     }
 
     func testDiscardRightAfterStageNeverLeavesAnObjectBehind() async throws {

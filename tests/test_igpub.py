@@ -1,4 +1,6 @@
 import json
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -8,7 +10,7 @@ from unittest import mock
 
 from igpub import cli, config, files, sigv4
 from igpub.instagram import Client, InstagramError
-from igpub.state import Ledger
+from igpub.state import Ledger, LedgerError
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 64
 
@@ -92,10 +94,13 @@ class LedgerTest(unittest.TestCase):
         self.assertTrue(Ledger(path).has("abc"))
         self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
 
-    def test_corrupt_file_is_ignored(self):
+    def test_unreadable_ledger_stops_instead_of_forgetting(self):
         path = Path(tempfile.mkdtemp()) / "p.json"
-        path.write_text("{not json")
-        self.assertFalse(Ledger(path).has("x"))
+        for bad in ("{not json", "[]", '{"published": []}'):
+            path.write_text(bad)
+            with self.assertRaises(LedgerError):
+                Ledger(path)
+            self.assertEqual(path.read_text(), bad)
 
 
 class FakeHttp:
@@ -188,6 +193,34 @@ class CliTest(unittest.TestCase):
         self.assertIn("M1", self.state.read_text())
         with mock.patch.object(cli, "http", side_effect=AssertionError("network")):
             self.assertEqual(self.run_cli("publish", str(self.photo)), 0)    # already published: no calls
+
+    def test_unwritable_ledger_stops_before_any_upload(self):
+        with mock.patch("igpub.state.tempfile.TemporaryFile", side_effect=PermissionError), \
+                mock.patch.object(cli, "http", side_effect=AssertionError("network")):
+            self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
+
+    def test_dangling_ledger_link_is_not_a_first_run(self):
+        self.state.symlink_to(self.photo.parent / "unmounted" / "p.json")
+        with mock.patch.object(cli, "http", side_effect=AssertionError("network")):
+            self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
+
+    def test_unrecorded_post_says_it_went_out(self):
+        fake = FakeHttp([(200, b""), (200, {"id": "C1"}), (200, {"status_code": "FINISHED"}), (200, {"id": "M1"}),
+                         (204, b"")])
+        err = io.StringIO()
+        with mock.patch.object(cli, "http", fake), mock.patch.object(Ledger, "_write", side_effect=OSError), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
+        self.assertIn("WAS published (media id M1)", err.getvalue())
+
+    def test_failed_ledger_move_stops_publishing(self):
+        old = self.photo.parent / "old.json"
+        old.write_text('{"published": {}}')
+        with mock.patch.dict("os.environ"), mock.patch.object(cli, "LEGACY_STATE", old), \
+                mock.patch.object(cli, "migrate_legacy_state"), \
+                mock.patch.object(cli, "http", side_effect=AssertionError("network")):
+            cli.os.environ.pop("IGPUB_STATE", None)
+            self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
 
     def test_failure_cleans_up_object(self):
         fake = FakeHttp([(200, b""), (400, {"error": {"message": "nope", "code": 100}}), (204, b"")])

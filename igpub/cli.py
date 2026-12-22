@@ -9,7 +9,7 @@ from . import __version__, files, secrets
 from .config import Config, ConfigError, load
 from .instagram import Client, InstagramError
 from .net import http
-from .state import Ledger
+from .state import Ledger, LedgerError
 from .storage import StorageError, TempStorage
 
 DEFAULT_CONFIG = Path(os.environ.get("IGPUB_CONFIG", "config.toml"))
@@ -82,9 +82,18 @@ def _plan(args, cfg: Config, ledger: Ledger):
     return todo
 
 
+def _record(ledger: Ledger, digest: str, media: str, name: str) -> None:
+    try:
+        ledger.add(digest, media, name)
+    except LedgerError as e:
+        raise LedgerError(f"{name} WAS published (media id {media}) but not recorded; do not publish it again. {e}") from e
+
+
 def cmd_publish(args, cfg: Config) -> int:
     if "IGPUB_STATE" not in os.environ:
         migrate_legacy_state(LEGACY_STATE, DEFAULT_STATE)
+        if LEGACY_STATE.exists() and not DEFAULT_STATE.exists():
+            raise LedgerError(f"could not move the old publish ledger {LEGACY_STATE} to {DEFAULT_STATE}")
     ledger = Ledger(DEFAULT_STATE)
     todo = _plan(args, cfg, ledger)
     if args.carousel:
@@ -110,6 +119,7 @@ def cmd_publish(args, cfg: Config) -> int:
         return 0
 
     ig, store = _client(cfg), _storage(cfg)
+    ledger.check_writable()
     keys: list[str] = []
     try:
         if args.carousel:
@@ -124,7 +134,7 @@ def cmd_publish(args, cfg: Config) -> int:
             ig.wait_finished(parent)
             media = ig.publish(parent)
             for _, digest in todo:
-                ledger.add(digest, media, "carousel")
+                _record(ledger, digest, media, "carousel")
             print(f"published carousel of {len(todo)}: media id {media}")
         else:
             for (p, digest), caption in zip(todo, captions):
@@ -133,7 +143,7 @@ def cmd_publish(args, cfg: Config) -> int:
                 cid = ig.create_container(url, caption)
                 ig.wait_finished(cid)
                 media = ig.publish(cid)
-                ledger.add(digest, media, p.name)
+                _record(ledger, digest, media, p.name)
                 print(f"published {p.name}: media id {media}")
                 store.delete(key)
                 keys.remove(key)
@@ -162,6 +172,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load(args.config.expanduser())
         return {"check": cmd_check, "publish": cmd_publish}[args.cmd](args, cfg)
-    except (ConfigError, secrets.MissingSecret, InstagramError, StorageError) as e:
+    except (ConfigError, secrets.MissingSecret, InstagramError, StorageError, LedgerError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

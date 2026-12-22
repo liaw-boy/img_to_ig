@@ -74,6 +74,7 @@ public struct Publisher {
 
     /// Cheap check of every photo before anything is uploaded or published: still the same file the user added.
     private func preflight(_ items: [PublishItem]) throws {
+        try ledger.checkUsable()
         for item in items {
             let name = item.url.lastPathComponent
             if let why = Files.check(item.url, maxBytes: AppConfig.maxSourceBytes) { throw IGPubError("\(name)：\(why)") }
@@ -99,6 +100,7 @@ public struct Publisher {
         for item in items {
             let name = item.url.lastPathComponent
             var key: String?
+            var unrecorded = false
             do {
                 log("上傳 \(name)…")
                 let up = try await step("上傳 \(name)") { try await objectFor(item) }
@@ -110,7 +112,7 @@ public struct Publisher {
                 try await step("等待 Instagram 處理 \(name)") { try await ig.waitFinished(cid) }
                 let media = try await step("發佈 \(name)") { try await ig.publish(cid) }
                 do { try ledger.add(digest: item.digest, mediaId: media, name: name) }
-                catch { log("警告：\(name) 已發佈，但沒能寫入已發佈紀錄，請不要重複發佈這一張") }
+                catch { unrecorded = true; log("警告：\(name) 已發佈，但沒能寫入已發佈紀錄，請不要重複發佈這一張") }
                 log("已發佈 \(name)：\(media)")
                 done.append(media)
             } catch {
@@ -118,6 +120,9 @@ public struct Publisher {
                 throw error
             }
             if let key { await storage.delete(key) }
+            if unrecorded, done.count < items.count {
+                throw IGPubError("\(name) 已發佈，但寫不進已發佈紀錄；為避免重複發佈，其餘照片沒有發出")
+            }
         }
         return done
     }

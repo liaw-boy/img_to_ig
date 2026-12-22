@@ -469,14 +469,32 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    /// Marks and unticks photos the ledger knows but the list does not yet. Returns how many.
+    private func markPublished() -> Int {
+        var n = 0
+        for i in items.indices where ledger.has(items[i].digest) && !items[i].alreadyPublished {
+            items[i].alreadyPublished = true
+            picks.remove([items[i].id])
+            n += 1
+        }
+        return n
+    }
+
     func publish() async {
         guard !isUpdating else { return }      // the update quits the app; never start a publish it could cut short
         await prepareKeychainAccess()
         guard !busy, !isUpdating, publishProblem == nil, let cfg = config,
               let token = secrets.get(SecretName.accessToken),
               let ak = secrets.get(SecretName.s3AccessKey), let sk = secrets.get(SecretName.s3SecretKey) else { return }
-        busy = true
         setError(nil)
+        do { try ledger.checkUsable() } catch { setError(error); return }
+        // Posted since the photo was added (by the CLI, or the ledger was unreadable then): let the user decide again.
+        let repeats = markPublished()
+        if repeats > 0 {
+            errorText = "有 \(repeats) 張其實已經發佈過，已自動取消勾選。確認後再按一次發佈。"
+            return
+        }
+        busy = true
         log = []
         defer { busy = false }
         let http = URLSessionHTTP()
@@ -526,13 +544,7 @@ final class AppModel: ObservableObject {
             }
             setError(failure)
             // Singles: photos that already went out must not be posted again by pressing Publish once more.
-            ledger.reload()
-            var already = 0
-            for i in items.indices where ledger.has(items[i].digest) && !items[i].alreadyPublished {
-                items[i].alreadyPublished = true
-                picks.remove([items[i].id])
-                already += 1
-            }
+            let already = markPublished()
             if already > 0 {
                 errorText = (errorText ?? "") + "\n已有 \(already) 張成功發佈，已自動取消勾選，再按發佈不會重複發這幾張。"
             }

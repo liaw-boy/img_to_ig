@@ -69,29 +69,63 @@ public final class Ledger: @unchecked Sendable {
 
     private let url: URL
     private var data: [String: Any] = ["published": [String: Any]()]
+    /// Set while the file exists but cannot be trusted: publishing and writing stop instead of forgetting past posts.
+    private var loadError: Error?
+    /// Posted, but not on disk yet because the write failed: still counts as published and goes out with the next write.
+    private var unsaved: [String: Any] = [:]
+    private let legacy: URL?
     private let lock = NSLock()
 
-    public init(url: URL = Ledger.defaultURL) {
+    public convenience init(url: URL = Ledger.defaultURL) {
+        self.init(url: url, legacy: url == Ledger.defaultURL ? Self.legacyURL : nil)
+    }
+
+    init(url: URL, legacy: URL?) {
         self.url = url
-        if url == Ledger.defaultURL { Self.migrateLegacy(from: Self.legacyURL, to: url) }
-        data = Self.read(url)
+        self.legacy = legacy
+        if let legacy { Self.migrateLegacy(from: legacy, to: url) }
+        reload()
     }
 
-    private static func read(_ url: URL) -> [String: Any] {
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)??.intValue ?? 0
-        if size > 0, size <= 5_000_000, let raw = try? Data(contentsOf: url),
-           let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
-           obj["published"] is [String: Any] {
-            return obj
-        }
-        return ["published": [String: Any]()]
+    /// True only when nothing is there: a folder that cannot be opened or a dangling link throws instead.
+    private static func isMissing(_ url: URL) throws -> Bool {
+        do { _ = try FileManager.default.attributesOfItem(atPath: url.path); return false }
+        catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile { return true }
     }
 
-    /// Re-reads the file (picks up writes from another instance or the Python CLI).
+    private static func read(_ url: URL, legacy: URL?) throws -> [String: Any] {
+        do {
+            if try isMissing(url) {
+                guard let legacy, try !isMissing(legacy) else { return ["published": [String: Any]()] }
+                throw IGPubError("舊的已發佈紀錄搬不過來（\(legacy.path)），為避免重複發佈已停止")
+            }
+            let raw = try Data(contentsOf: url)
+            if raw.count <= 5_000_000, let obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
+               obj["published"] is [String: Any] { return obj }
+        } catch let e as IGPubError { throw e } catch {}
+        throw IGPubError("已發佈紀錄讀不出來或已損毀（\(url.path)），為避免重複發佈已停止。請還原或移走這個檔案")
+    }
+
+    /// Re-reads the file (picks up writes from another instance or the Python CLI). Keeps the last good rows if it fails.
     public func reload() {
-        let d = Self.read(url)
         lock.lock(); defer { lock.unlock() }
-        data = d
+        do { data = try Self.read(url, legacy: legacy); loadError = nil }
+        catch { loadError = error }
+    }
+
+    /// Call before publishing anything: throws if past posts cannot be read or a new one could not be recorded.
+    public func checkUsable() throws {
+        reload()
+        lock.lock(); defer { lock.unlock() }
+        if let loadError { throw loadError }
+        do {
+            try makeFolder()
+            let probe = url.deletingLastPathComponent().appendingPathComponent(".ledger-\(UUID().uuidString)")
+            try Data("x".utf8).write(to: probe)
+            try FileManager.default.removeItem(at: probe)
+        } catch {
+            throw IGPubError("已發佈紀錄寫不進去（\(url.path)），為避免重複發佈已停止：\(error.localizedDescription)")
+        }
     }
 
     /// Newest first; malformed rows are skipped.
@@ -110,12 +144,18 @@ public final class Ledger: @unchecked Sendable {
     /// Forgets everything published; keeps other top-level keys and the file format.
     public func clear() throws {
         lock.lock(); defer { lock.unlock() }
-        data["published"] = [String: Any]()
-        try write()
-        if url == Ledger.defaultURL { try? FileManager.default.removeItem(at: Self.legacyURL) }   // never resurrect old rows
+        var empty = data
+        empty["published"] = [String: Any]()
+        try write(empty)
+        data = empty
+        unsaved = [:]
+        loadError = nil
+        if let legacy { try? FileManager.default.removeItem(at: legacy) }   // never resurrect old rows
     }
 
-    private var published: [String: Any] { data["published"] as? [String: Any] ?? [:] }
+    private var published: [String: Any] {
+        (data["published"] as? [String: Any] ?? [:]).merging(unsaved) { _, new in new }
+    }
 
     public func has(_ digest: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -124,17 +164,24 @@ public final class Ledger: @unchecked Sendable {
 
     public func add(digest: String, mediaId: String, name: String) throws {
         lock.lock(); defer { lock.unlock() }
-        var p = published
-        p[digest] = ["media_id": mediaId, "file": name,
+        unsaved[digest] = ["media_id": mediaId, "file": name,
                      "at": ISO8601DateFormatter().string(from: Date())]
-        data["published"] = p
-        try write()
+        data = try Self.read(url, legacy: legacy)   // keep rows another instance or the CLI added meanwhile
+        var next = data
+        next["published"] = published
+        try write(next)
+        data = next
+        unsaved = [:]
     }
 
-    private func write() throws {
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let raw = try JSONSerialization.data(withJSONObject: data, options: [.prettyPrinted, .sortedKeys])
+    private func makeFolder() throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    private func write(_ content: [String: Any]) throws {
+        try makeFolder()
+        let raw = try JSONSerialization.data(withJSONObject: content, options: [.prettyPrinted, .sortedKeys])
         try raw.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
