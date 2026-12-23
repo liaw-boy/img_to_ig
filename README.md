@@ -6,7 +6,7 @@
 
 **用 Instagram 官方 API 發佈照片到你自己的專業帳號**
 
-*Publish photos to your own Instagram professional account with the official API: a Mac app and a Python command-line tool. The interface is in Traditional Chinese.*
+*Publish photos to your own Instagram professional account with the official API: a Mac app (macOS 14 or later) and a Python command-line tool. You need your own Meta app and an S3-compatible storage bucket. The interface is in Traditional Chinese.*
 
 選照片 · 發佈前預覽 · 替代文字 · 標記人 · 合作夥伴 · 單張與多張 · 自動更新
 
@@ -17,17 +17,22 @@
 ![MIT](https://img.shields.io/badge/授權-MIT-blue)
 
 [下載](https://github.com/liaw-boy/img_to_ig/releases/latest) ·
+[安裝](#下載與安裝mac-app) ·
 [快速開始](#快速開始) ·
 [使用方法](#使用-mac-app) ·
 [API 能做與不能做](#instagram-api-能做與不能做的事) ·
 [隱私與安全](#隱私與安全) ·
 [疑難排解](#疑難排解)
 
+<img src="docs/images/select.png" width="820" alt="img_to_ig 的「選擇圖片」步驟：左側是四個發佈步驟，右側是已勾選並編號的四張範例照片">
+
+（畫面中的帳號、照片與數字都是虛構的範例。）
+
 </div>
 
 > [!WARNING]
-> **還沒有用真實的 Instagram 帳號完成端對端實測。** 核心流程與介面都有自動測試，但標記人、替代文字、合作夥伴等欄位
-> 是依官方文件實作，Instagram 登入是否全部支援尚未確認。第一次發佈請先用**一張**照片，並確認預覽內容。
+> **還沒有確認過能用真實的 Instagram 帳號從頭到尾完成發佈。** 目前只有部分步驟實際送到 Instagram 過，其餘靠自動測試（假的網路回應）。
+> 標記人、替代文字、合作夥伴等欄位是依官方文件實作，Instagram 登入是否全部支援尚未確認。第一次發佈請先用**一張**照片，並確認預覽內容。
 > 詳見〈[已知限制](#已知限制)〉。
 
 > Instagram 是 Meta Platforms, Inc. 的商標。img_to_ig 與 Meta 沒有關係，也未獲其認可。
@@ -36,7 +41,7 @@
 
 ## 它是什麼
 
-兩個工具，共用同一份設定與紀錄：
+兩個工具。設定檔各自獨立（App 在設定精靈裡填，命令列用 `config.toml`），共用的只有鑰匙圈裡的密鑰和已發佈紀錄：
 
 | | **Mac App** | **命令列工具 `igpub`** |
 |---|---|---|
@@ -47,30 +52,6 @@
 | 技術 | SwiftUI，無第三方套件 | Python 標準函式庫，無第三方套件 |
 
 **每個人用自己的 Meta App 和自己的儲存空間**，沒有中間伺服器、沒有帳號系統、不蒐集任何資料。
-
-## 快速開始
-
-1. **下載安裝**：到 [Releases](https://github.com/liaw-boy/img_to_ig/releases/latest) 下載 dmg，打開後把 `img_to_ig.app` 拖進「應用程式」。
-   第一次打開會被 macOS 擋下（[處理方式](#下載與安裝mac-app)）。
-2. **完成設定精靈**：建立 Meta App、授權你的 Instagram、設定儲存空間。（[事前準備](#事前準備帳號meta-app儲存空間)）
-3. **發佈**：拖入照片 → 選取 → **預覽並發佈**。
-
-## 運作方式
-
-Instagram 的 API **不收本機檔案**，只會到一個公開網址去抓圖，所以需要一個暫存的儲存空間
-（Cloudflare R2 這類 S3 相容服務）。檔名隨機、網址短效，發佈完（或失敗時）立刻刪除。
-
-```mermaid
-flowchart LR
-    A[本機 JPEG] -->|上傳| B[你的儲存空間<br/>簽名網址 · 短效]
-    B -->|Instagram 來抓| C[建立容器]
-    C --> D[等待 FINISHED]
-    D --> E[發佈]
-    E --> F[刪除暫存檔]
-    F --> G[記錄已發佈]
-```
-
----
 
 ## 下載與安裝（Mac App）
 
@@ -92,13 +73,33 @@ App 用一張固定的自簽憑證簽章。確認你拿到的就是同一個簽�
 codesign -dr - /Applications/img_to_ig.app
 # designated => identifier "app.imgtoig.mac" and certificate leaf = H"067394e9092297c2c4cd1a718d7aac018d2c3c37"
 
-shasum -a 256 img_to_ig-版本號.zip       # 和 Release 頁面的 SHA-256 比對
+shasum -a 256 img_to_ig-版本號.dmg       # 下載 zip 的話改成 .zip；和 Release 頁面同一個檔案的 SHA-256 比對
 ```
 
 `certificate leaf` 後面那串必須和上面一致，**不一致請不要打開，並回報問題**。
 SHA-256 只能證明檔案沒有在下載時損毀；真正證明「是作者簽的」的是這個簽章。
 
 </details>
+
+## 快速開始
+
+1. **完成設定精靈**：建立 Meta App、授權你的 Instagram、設定儲存空間（[事前準備](#事前準備帳號meta-app儲存空間)）。
+2. **發佈**：依序完成「選擇圖片 → 排列順序 → 編輯內容 → 發佈」四步，最後確認一次才會送出（[詳細說明](#使用-mac-app)）。
+
+## 運作方式
+
+Instagram 的 API **不收本機檔案**，只會到一個公開網址去抓圖，所以需要一個暫存的儲存空間
+（Cloudflare R2 這類 S3 相容服務）。檔名隨機、網址短效，發佈完（或失敗時）立刻刪除。
+
+```mermaid
+flowchart LR
+    A[本機 JPEG] -->|上傳| B[你的儲存空間<br/>簽名網址 · 短效]
+    B -->|Instagram 來抓| C[建立容器]
+    C --> D[等待 FINISHED]
+    D --> E[發佈]
+    E --> F[記錄已發佈]
+    F --> G[刪除暫存檔]
+```
 
 ---
 
@@ -108,6 +109,9 @@ SHA-256 只能證明檔案沒有在下載時損毀；真正證明「是作者簽
 
 > [!IMPORTANT]
 > 所有密鑰都由你自己輸入，存進 Mac 鑰匙圈。**不要把 token 或金鑰貼給任何人。**
+
+> [!CAUTION]
+> 在 Meta 後台**不要按「新增到應用程式檢閱」**，那會讓帳號永久變成技術供應商，無法復原。
 
 <details open>
 <summary><b>1. Instagram 專業帳號</b></summary>
@@ -132,13 +136,12 @@ Instagram → 設定 → 帳號類型 → 切換為**商業**或**創作者**帳
 | 授權畫面 | 只留「查看個人檔案和使用影音素材」與「**存取和發佈內容**」，其餘關閉，按「允許」 |
 | 貼上 | 複製權杖，貼進 App 精靈。約 **60 天**有效，App 會提醒並可換發 |
 
-> [!CAUTION]
-> **不要按「新增到應用程式檢閱」**，那會讓帳號永久變成技術供應商，無法復原。
-
 </details>
 
 <details>
 <summary><b>3. 儲存空間（以 Cloudflare R2 為例）</b></summary>
+
+開通 R2 需要綁定付款方式（有免費額度）。
 
 1. 建立一個 **bucket**（私有，不要開公開存取），例如 `my-igpub-bucket`。
 2. 建立 **API 權杖**：權限選「物件讀取和寫入」，**只套用在這個 bucket**。
@@ -162,13 +165,13 @@ Instagram → 設定 → 帳號類型 → 切換為**商業**或**創作者**帳
 |---|---|
 | **1. 選擇圖片** | 把 JPEG 或資料夾拖進視窗，或按「加入照片…」。同名的 `.txt` 會自動當作文案。點照片（縮圖或檔名都可以）選取或取消；**按住 Shift 再點另一張，可連選中間所有照片**；「取消全選」一次取消。**點選的順序就是發佈順序**，縮圖上的數字就是第幾張。選「單張」（每張各發一則）或「多張」（合成一則，2 到 10 張） |
 | **2. 排列順序** | 已選的照片依發佈順序排好，**拖曳**一張到另一張上就能換位置。多張貼文的第 1 張是封面；單張貼文依這個順序一則一則發 |
-| **3. 編輯內容** | 每則貼文左邊是即時預覽，右邊是文案、合作夥伴、AI 標示、替代文字、標記人。**照片在這一步就會先暫存上傳到你自己的儲存空間**（最多同時 3 張），畫面頂端顯示進度 |
+| **3. 編輯內容** | 每則貼文左邊是即時預覽，右邊是文案、合作夥伴、AI 標示、替代文字、標記人。畫面頂端顯示暫存上傳的進度 |
 | **4. 發佈** | 最後確認：貼文發佈後的樣子與主頁格狀並排。按「發佈」後再確認一次，之後才顯示發佈進度。發完回到第 1 步，可以接著加新照片再發一輪 |
 
 > [!WARNING]
 > 貼文發佈後立刻公開，**App 無法撤回**，只能到 Instagram 手動刪除。
 
-**暫存上傳的規則**：暫存檔只放在你自己的 R2、檔名隨機。發佈成功會刪除；取消勾選的照片會刪除；關掉 App 沒用掉的，下次打開時自動清掉（只會刪檔名完全符合本 App 格式的檔案）。如果某張暫存失敗，不影響發佈，按發佈時會再上傳一次。
+**暫存上傳的規則**：選好照片進到第 2 步時，**照片就會開始上傳到你自己的儲存空間**（最多同時 3 張），不是等到按「發佈」才上傳。檔名隨機，發佈成功會刪除；取消勾選的照片會刪除；關掉 App 沒用掉的，下次打開 App 並選照片上傳時自動清掉（只會刪檔名完全符合本 App 格式的檔案）。如果某張暫存失敗，不影響發佈，按發佈時會再上傳一次。
 
 ### 預覽畫面
 
@@ -212,7 +215,7 @@ cp config.example.toml config.toml          # 填 user id、endpoint、bucket；
 python3.12 -m igpub check                                   # 檢查設定、token、帳號與額度
 python3.12 -m igpub publish ~/Pictures/out --dry-run        # 只列出會發佈什麼，不連網
 python3.12 -m igpub publish ~/Pictures/out                  # 發佈資料夾裡尚未發佈的 JPEG
-python3.12 -m igpub publish a.jpg --caption "木瓜山 #aviation"
+python3.12 -m igpub publish a.jpg --caption "範例文案 #sample"
 python3.12 -m igpub publish 1.jpg 2.jpg 3.jpg --carousel --caption "多張"   # 2~10 張一則
 ```
 
@@ -223,6 +226,9 @@ security add-generic-password -s img_to_ig -a access_token -w      # 會提示�
 security add-generic-password -s img_to_ig -a s3_access_key -w
 security add-generic-password -s img_to_ig -a s3_secret_key -w
 ```
+
+單張模式一次最多發 10 則，其餘留到下次執行（`max_per_run`，可設 1 到 25）；超過 8 MB 的檔案會略過（`max_bytes`）。兩項都在 `config.toml` 調整。
+Mac App 的單次上限同樣預設 10 則（1 到 25，在「設定 → 發佈預設」），但超過時會請你減少勾選；檔案最大可以選到 64 MB。
 
 命令列工具尚未支援替代文字、標記人、合作夥伴與 AI 標示（只有 Mac App 有）。
 已發佈紀錄在 `~/.img_to_ig/published.json`，和 Mac App 共用（舊位置 `~/.igpub` 會自動搬過來）。
@@ -285,20 +291,6 @@ security add-generic-password -s img_to_ig -a s3_secret_key -w
 
 ---
 
-## 優點與缺點
-
-| 優點 | 缺點 |
-|---|---|
-| **資料都在你手上**：沒有伺服器、沒有帳號系統、不蒐集資料 | **設定繁瑣**：要自己建 Meta App、測試人員、儲存空間 |
-| **用官方 API**：不是爬蟲、不需要 Instagram 密碼 | **一定要有儲存空間**：API 不收本機檔案；R2 開通要綁付款方式（有免費額度） |
-| **發佈前整批預覽**：先看到裁切、文案、標記人 | **功能偏少**：沒有地點、商品標籤、排程、影片、限時動態 |
-| **保護機制**：重複照片、額度顯示、失敗時刪除暫存、到期提醒 | **無法撤回**：發佈後只能到 Instagram 手動刪除 |
-| **安全的更新**：只接受同一簽章身分，別人簽的、降版的都會被拒絕 | **沒有 Apple 公證**：第一次要手動放行 |
-| **沒有第三方套件**：Mac App 與 Python 工具都是 | **自簽憑證**：憑證遺失或更換，所有人要手動重新安裝一次 |
-| **有自動測試**：簽名、API 呼叫、錯誤處理、更新驗證 | **預覽只是模擬**，不是 Instagram 自己的畫面；**尚未真實帳號實測** |
-
----
-
 ## 隱私與安全
 
 ### 資料放在哪裡
@@ -308,9 +300,9 @@ security add-generic-password -s img_to_ig -a s3_secret_key -w
 | Instagram 權杖、儲存空間金鑰 | Mac 鑰匙圈（一個項目，service `img_to_ig`，account `bundle`） |
 | 設定（帳號名稱、儲存空間網址、bucket） | `~/Library/Application Support/img_to_ig/config.json`（0600）與 App 偏好設定 |
 | 已發佈紀錄（檔案雜湊、貼文編號、檔名） | `~/.img_to_ig/published.json`，權限 0600 |
-| 照片 | 只在發佈期間暫存在**你自己的**儲存空間，隨機檔名，發佈完或失敗時立刻刪除 |
+| 照片 | 從選好照片進到第 2 步起，暫存在**你自己的**儲存空間，隨機檔名；發佈完、失敗或取消勾選時刪除，沒用掉的在下次打開並上傳照片時清掉 |
 
-「設定 → 紀錄與隱私 → 移除所有資料」可清除鑰匙圈項目、設定與偏好。
+「設定 → 紀錄與隱私 → 移除所有資料」可清除鑰匙圈項目、設定與偏好。**已發佈紀錄預設會保留**，避免之後重複發佈；要一起清掉，請勾選「同時清除發佈紀錄」。
 
 ### 網路連線（App 只會連到這些）
 
@@ -358,8 +350,8 @@ macOS 對「簽章身分和建立項目時不同的 App」，讀取時會跳出�
 | Meta 說 App 名稱不能用 | 名稱不能含 IG、Insta、Gram、FB |
 | 測試連線說權杖無效 | 權杖過期或貼錯。回 Meta 後台重新「產生權杖」，舊的會失效 |
 | 說缺少權限 | 授權時漏選「存取和發佈內容」。重新產生權杖並勾選 |
-| 照片被略過 | 不是 JPEG，或超過 64 MB |
-| 超過 8 MB 的照片發佈失敗 | Instagram 拒絕了原檔。到「設定 → 發佈預設」開啟自動縮小，或自己匯出較小的檔案 |
+| 照片被略過 | 不是 JPEG，或超過大小上限：Mac App 是 64 MB，命令列預設是 8 MB（`config.toml` 的 `max_bytes`） |
+| 超過 8 MB 的照片發佈失敗（Mac App） | Instagram 拒絕了原檔。到「設定 → 發佈預設」開啟自動縮小，或自己匯出較小的檔案 |
 | 儲存空間測試失敗 | 帳戶 ID 不是 32 個英數字，或 API 權杖沒有套用到這個 bucket |
 | 發佈後貼文被裁切 | Instagram 只收 4:5 到 1.91:1，多張貼文依第一張裁切；預覽畫面可以先看到 |
 | 檢查更新沒有反應或找不到 | 網路問題，或還沒有發佈過版本 |
@@ -369,8 +361,9 @@ macOS 對「簽章身分和建立項目時不同的 App」，讀取時會跳出�
 
 ## 已知限制
 
-- **尚未用真實 Instagram 帳號完成端對端測試。** 端點與參數依官方文件撰寫，自動測試只用假的網路回應。
+- **尚未確認能用真實 Instagram 帳號從頭到尾完成發佈。** 只有部分步驟實際送到 Instagram 過（見下面 `@帳號` 那一項）；端點與參數依官方文件撰寫，自動測試只用假的網路回應。
 - 標記人的座標是否以「裁切後的畫面」為基準，文件沒有明講，要實測確認。
+- App 用自簽憑證簽章；憑證如果遺失或更換，所有人都要手動重新安裝一次。
 - Meta 後台常改版，精靈中的按鈕名稱可能與你看到的不同。
 - 超過 8 MB 的原檔實際會不會被 Instagram 拒絕，尚未用真實帳號確認（預設照原檔上傳，失敗時再開啟自動縮小）。
 - 文案裡的 `@帳號` 在多張貼文的發佈步驟曾被 Instagram 以「Invalid user id」拒絕，原因還沒查清楚；建立貼文容器階段帶 `@` 是正常的。
@@ -383,7 +376,7 @@ macOS 對「簽章身分和建立項目時不同的 App」，讀取時會跳出�
 cd IGPubApp
 ./scripts/verify.sh        # 編譯、單元測試、密鑰掃描、簽章檢查、啟動測試（提交前必跑）
 ./scripts/build_app.sh     # 產出 build/img_to_ig.app
-./scripts/release.sh       # 打包 dist/img_to_ig-版本.zip 與 SHA-256（不會自己上傳）
+./scripts/release.sh       # 打包 dist/ 裡的 img_to_ig-版本.zip、.dmg 與各自的 SHA-256（不會自己上傳）
 ```
 
 ```sh
