@@ -131,6 +131,8 @@ final class AppModel: ObservableObject {
     @Published var skipped: [String] = []
     @Published var quota: String?
     @Published var errorText: String?
+    /// Posts that are out but not in the ledger file yet: lost if the app quits.
+    @Published private(set) var unsavedPosts = false
     /// The last core error (carries `fix` / `hint` for the "回到步驟 N 修正" button).
     @Published var lastError: IGPubError?
     @Published var progress: [ProgressRow] = []
@@ -502,6 +504,7 @@ final class AppModel: ObservableObject {
                             storage: TempStorage(config: cfg, accessKey: ak, secretKey: sk, http: http),
                             ledger: ledger, shrinkOversize: autoShrink, stager: await validStager())
         let picked = chosen
+        let before = ledger.mediaIds(for: picked.map(\.digest))
         let carousel = mode == .carousel
         progress = picked.map { ProgressRow(name: $0.url.lastPathComponent) }
         progressFinished = false
@@ -544,9 +547,13 @@ final class AppModel: ObservableObject {
             }
             setError(failure)
             // Singles: photos that already went out must not be posted again by pressing Publish once more.
-            let already = markPublished()
-            if already > 0 {
-                errorText = (errorText ?? "") + "\n已有 \(already) 張成功發佈，已自動取消勾選，再按發佈不會重複發這幾張。"
+            // Compared by post, not by "already published": a photo posted again on purpose must be unticked too.
+            let after = ledger.mediaIds(for: picked.map(\.digest))
+            let sent = picked.filter { after[$0.digest] != before[$0.digest] }
+            for i in items.indices where sent.contains(where: { $0.id == items[i].id }) { items[i].alreadyPublished = true }
+            picks.remove(Set(sent.map(\.id)))
+            if !sent.isEmpty {
+                errorText = (errorText ?? "") + "\n已有 \(sent.count) 張成功發佈，已自動取消勾選，再按發佈不會重複發這幾張。"
             }
         } else {
             for i in progress.indices { progress[i].state = .done }
@@ -563,6 +570,12 @@ final class AppModel: ObservableObject {
             carouselAI = false
             skipped = []
             mode = defaultMode
+        }
+        unsavedPosts = ledger.hasUnsaved
+        if unsavedPosts {
+            errorText = (errorText.map { $0 + "\n" } ?? "")
+                + "貼文已經發佈，但沒能寫入已發佈紀錄，請不要重複發佈。先不要結束 App；"
+                + "排除磁碟空間、權限，或紀錄檔損毀／被移走的問題後，到設定的發佈紀錄按「再寫入一次」。"
         }
         progressFinished = true
         await refreshQuota()
@@ -648,11 +661,13 @@ final class AppModel: ObservableObject {
     private static func trimmed(_ s: String?) -> String { (s ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func reloadHistory() {
-        ledger.reload()
+        ledger.reload()                      // also retries posts that could not be written
+        unsavedPosts = ledger.hasUnsaved
         history = ledger.entries()
     }
 
     func clearHistory() -> String? {
+        guard !busy else { return "正在發佈，請等發佈完成再清除" }
         do {
             try ledger.clear()
             reloadHistory()
@@ -901,6 +916,10 @@ final class AppModel: ObservableObject {
         default: return
         }
         guard !busy else { return }
+        reloadHistory()
+        guard !unsavedPosts else {
+            updateState = .failed("有貼文還沒寫入已發佈紀錄，更新會讓這筆紀錄遺失。請先到設定的發佈紀錄按「再寫入一次」。", release); return
+        }
         let running = Bundle.main.bundleURL
         guard running.pathExtension == "app" else {
             updateState = .failed("只有打包好的 App 能自動更新", nil); return
@@ -945,7 +964,9 @@ final class AppModel: ObservableObject {
 
     /// Removes identifying data from an error message before it leaves the app.
     static func scrub(_ text: String, _ c: AppConfig) -> String {
-        let text = text.replacing(#/https?:\/\/[^\s"')]+/#, with: "<網址>")
+        let text = text.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+            .replacing(#/\/Volumes\/[^\/\n）]+/#, with: "/Volumes/<磁碟>")
+            .replacing(#/https?:\/\/[^\s"')]+/#, with: "<網址>")
         var t = redact(text, c.userId, c.bucket, c.endpointHost)
         t = t.replacing(#/\d{8,}/#, with: "…")
         t = t.replacing(#/[^\s/\\:：；，。、！？「」（）()"']+\.(?i:jpe?g)/#, with: "<file>.jpg")

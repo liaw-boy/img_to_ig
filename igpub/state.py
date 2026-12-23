@@ -1,13 +1,21 @@
 """Ledger of what has been published (by file hash), so a photo is never posted twice."""
+import contextlib
+import fcntl
 import json
 import os
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 
 class LedgerError(Exception):
     """The ledger exists but cannot be trusted; publishing on would risk posting a photo twice."""
+
+
+def is_dangling(path: Path) -> bool:
+    """The path or a folder above it is a link to something that is gone (a moved folder, an unmounted drive)."""
+    return any(p.is_symlink() and not p.exists() for p in (path, *path.parents))
 
 
 class Ledger:
@@ -19,7 +27,7 @@ class Ledger:
                 raise LedgerError(f"publish ledger is too large: {path}")
             loaded = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError as e:
-            if path.is_symlink():   # points to a drive that is not mounted, not a first run
+            if is_dangling(path):   # not a first run
                 raise LedgerError(f"cannot read the publish ledger {path}: dangling link") from e
             return
         except (OSError, ValueError) as e:
@@ -31,37 +39,57 @@ class Ledger:
     def has(self, digest: str) -> bool:
         return digest in self.data["published"]
 
-    def add(self, digest: str, media_id: str, name: str) -> None:
-        self.data = Ledger(self.path).data   # keep rows the app added meanwhile
-        self.data["published"][digest] = {
-            "media_id": media_id, "file": name,
-            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        self._save()
+    def add(self, digests: list[str], media_id: str, name: str) -> None:
+        """Records every photo of one post in a single write, so a carousel is never half recorded."""
+        row = {"media_id": media_id, "file": name, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        try:
+            with self._locked(wait=60) as target:   # the post is out: giving up early would lose its record
+                self.data = Ledger(self.path).data   # keep rows the app added meanwhile
+                self.data["published"].update({d: row for d in digests})
+                self._write(target)
+        except OSError as e:
+            raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
 
     def check_writable(self) -> None:
         """Call before publishing: a post that cannot be recorded would be posted again next time."""
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryFile(dir=self.path.parent) as f:
+            with self._locked() as target, tempfile.TemporaryFile(dir=target.parent) as f:
                 f.write(b"x")
         except OSError as e:
             raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
 
-    def _save(self) -> None:
-        try:
-            self._write()
-        except OSError as e:
-            raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
+    @contextlib.contextmanager
+    def _locked(self, wait: float = 2):
+        """No app instance or other CLI writes meanwhile. Yields the real file, so a linked ledger stays a link.
 
-    def _write(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".ledger-")
+        The lock is a file next to it (same name in Ledger.swift): the ledger itself is replaced on every write.
+        """
+        if is_dangling(self.path.parent):   # mkdir below would bring the missing folder back, empty
+            raise FileNotFoundError(self.path.parent)
+        target = Path(os.path.realpath(self.path))
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(f"{target}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.02)
+            yield target
+        finally:
+            os.close(fd)   # also releases the lock
+
+    def _write(self, target: Path) -> None:
+        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".ledger-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
                 json.dump(self.data, f, ensure_ascii=False, indent=1)
             os.chmod(tmp, 0o600)
-            os.replace(tmp, self.path)
+            os.replace(tmp, target)
         except BaseException:
             try:
                 os.unlink(tmp)

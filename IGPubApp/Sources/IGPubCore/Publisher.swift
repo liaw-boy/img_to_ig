@@ -111,7 +111,7 @@ public struct Publisher {
                 log("等待 Instagram 處理…")
                 try await step("等待 Instagram 處理 \(name)") { try await ig.waitFinished(cid) }
                 let media = try await step("發佈 \(name)") { try await ig.publish(cid) }
-                do { try ledger.add(digest: item.digest, mediaId: media, name: name) }
+                do { try ledger.add(digests: [item.digest], mediaId: media, name: name) }
                 catch { unrecorded = true; log("警告：\(name) 已發佈，但沒能寫入已發佈紀錄，請不要重複發佈這一張") }
                 log("已發佈 \(name)：\(media)")
                 done.append(media)
@@ -171,10 +171,8 @@ public struct Publisher {
             let parent = try await step("合成多張貼文") { try await ig.createCarousel(children: ids, caption: caption, extras: extras) }
             try await step("等待多張貼文處理") { try await ig.waitFinished(parent) }
             let media = try await step("發佈多張貼文") { try await ig.publish(parent) }
-            for item in items {
-                do { try ledger.add(digest: item.digest, mediaId: media, name: "carousel") }
-                catch { log("警告：貼文已發佈，但沒能寫入已發佈紀錄，請不要重複發佈"); break }
-            }
+            do { try ledger.add(digests: items.map(\.digest), mediaId: media, name: "carousel") }
+            catch { log("警告：貼文已發佈，但沒能寫入已發佈紀錄，請不要重複發佈") }
             log("已發佈多張貼文（\(items.count) 張）：\(media)")
             for k in keys.all { await storage.delete(k) }
             return media

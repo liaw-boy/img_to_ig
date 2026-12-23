@@ -21,7 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let message: String
             if model.busy { message = "正在發佈，現在結束可能讓貼文發到一半、或之後被重複發佈。請等發佈完成再結束。" }
             else if model.isUpdating { message = "正在更新，完成後 App 會自動重新開啟。" }
-            else { return .terminateNow }
+            else {
+                if model.unsavedPosts { model.reloadHistory() }   // one more try to write them
+                return model.unsavedPosts ? confirmLosingRecord() : .terminateNow
+            }
             let alert = NSAlert()
             alert.messageText = "現在還不能結束 img_to_ig"
             alert.informativeText = message
@@ -29,6 +32,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.runModal()
             return .terminateCancel      // if the window was closed, click the Dock icon to bring it back
         }
+    }
+
+    @MainActor private func confirmLosingRecord() -> NSApplication.TerminateReply {
+        let alert = NSAlert()
+        alert.messageText = "有貼文還沒寫入已發佈紀錄"
+        alert.informativeText = "貼文已經在 Instagram 上，但紀錄寫不進磁碟。現在結束，App 會忘記這些照片發過，之後可能重複發佈。請先排除磁碟空間、權限，或紀錄檔損毀／被移走的問題。"
+        alert.addButton(withTitle: "先不要結束")
+        alert.addButton(withTitle: "仍要結束")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
 }
 

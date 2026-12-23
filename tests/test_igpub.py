@@ -90,7 +90,7 @@ class LedgerTest(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "sub" / "p.json"
         led = Ledger(path)
         self.assertFalse(led.has("abc"))
-        led.add("abc", "123", "a.jpg")
+        led.add(["abc"], "123", "a.jpg")
         self.assertTrue(Ledger(path).has("abc"))
         self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
 
@@ -101,6 +101,55 @@ class LedgerTest(unittest.TestCase):
             with self.assertRaises(LedgerError):
                 Ledger(path)
             self.assertEqual(path.read_text(), bad)
+
+
+    def test_folder_moved_away_while_publishing_is_not_recreated(self):
+        with tempfile.TemporaryDirectory() as d:
+            real, link = Path(d) / "real", Path(d) / "link"
+            real.mkdir()
+            link.symlink_to(real)
+            Ledger(link / "p.json").add(["old"], "1", "a.jpg")
+            led = Ledger(link / "p.json")
+            real.rename(Path(d) / "moved")
+            with self.assertRaises(LedgerError):
+                led.add(["new"], "2", "b.jpg")
+            self.assertFalse(real.exists())
+
+    def test_undecodable_file_name_is_still_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            Ledger(Path(d) / "p.json").add(["abc"], "1", "a\udcff.jpg")
+            self.assertTrue(Ledger(Path(d) / "p.json").has("abc"))
+
+    def test_linked_ledger_stays_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            real, link = Path(d) / "real" / "p.json", Path(d) / "p.json"
+            real.parent.mkdir()
+            real.write_text('{"published": {}}')
+            link.symlink_to(real)
+            Ledger(link).add(["a", "b"], "1", "carousel")
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(Ledger(real).has("a") and Ledger(real).has("b"))
+
+    def test_lock_held_by_another_program_stops(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as d:
+            led = Ledger(Path(d) / "p.json")
+            led.check_writable()
+            with open(Path(d) / "p.json.lock", "r+") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(LedgerError):
+                    led.check_writable()
+                with mock.patch("igpub.state.time.monotonic", side_effect=[0, 61]), self.assertRaises(LedgerError):
+                    led.add(["abc"], "1", "a.jpg")
+                self.assertFalse(led.path.exists())
+            led.check_writable()
+
+    def test_dangling_folder_link_is_not_a_first_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "folder").symlink_to(Path(d) / "moved")
+            with self.assertRaises(LedgerError):
+                Ledger(Path(d) / "folder" / "p.json")
+            self.assertFalse((Path(d) / "moved").exists())
 
 
 class FakeHttp:
@@ -221,6 +270,16 @@ class CliTest(unittest.TestCase):
                 mock.patch.object(cli, "http", side_effect=AssertionError("network")):
             cli.os.environ.pop("IGPUB_STATE", None)
             self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
+
+    def test_dangling_legacy_ledger_is_not_a_first_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, new = Path(d) / "old" / "p.json", Path(d) / "new.json"
+            old.parent.symlink_to(Path(d) / "not-mounted")
+            with mock.patch.dict("os.environ"), mock.patch.object(cli, "LEGACY_STATE", old), \
+                    mock.patch.object(cli, "DEFAULT_STATE", new), \
+                    mock.patch.object(cli, "http", side_effect=AssertionError("network")):
+                cli.os.environ.pop("IGPUB_STATE", None)
+                self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
 
     def test_failure_cleans_up_object(self):
         fake = FakeHttp([(200, b""), (400, {"error": {"message": "nope", "code": 100}}), (204, b"")])

@@ -5,10 +5,11 @@ import UniformTypeIdentifiers
 
 final class FakeHTTP: HTTPClient, @unchecked Sendable {
     var calls: [(method: String, url: String, body: String)] = []
+    private let lock = NSLock()   // a carousel sends several requests at once
     var handler: (String, URL, Data?) -> (Int, Data)
     init(_ handler: @escaping (String, URL, Data?) -> (Int, Data)) { self.handler = handler }
     func send(_ method: String, _ url: URL, body: Data?, headers: [String: String]) async throws -> (status: Int, body: Data) {
-        calls.append((method, url.absoluteString, body.map { String(decoding: $0, as: UTF8.self) } ?? ""))
+        lock.withLock { calls.append((method, url.absoluteString, body.map { String(decoding: $0, as: UTF8.self) } ?? "")) }
         return handler(method, url, body)
     }
 }
@@ -148,7 +149,7 @@ final class LedgerTests: XCTestCase {
         let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
         let l = Ledger(url: u)
         XCTAssertFalse(l.has("abc"))
-        try l.add(digest: "abc", mediaId: "M1", name: "a.jpg")
+        try l.add(digests: ["abc"], mediaId: "M1", name: "a.jpg")
         XCTAssertTrue(Ledger(url: u).has("abc"))
         let perm = try FileManager.default.attributesOfItem(atPath: u.path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(perm?.intValue, 0o600)
@@ -482,7 +483,7 @@ final class LedgerSettingsTests: XCTestCase {
     func testClearKeepsFormatAndOtherKeys() throws {
         let u = url()
         let l = Ledger(url: u)
-        try l.add(digest: "x", mediaId: "1", name: "x.jpg")
+        try l.add(digests: ["x"], mediaId: "1", name: "x.jpg")
         var obj = try JSONSerialization.jsonObject(with: Data(contentsOf: u)) as! [String: Any]
         obj["version"] = 1
         try JSONSerialization.data(withJSONObject: obj).write(to: u)
@@ -500,7 +501,7 @@ final class LedgerSettingsTests: XCTestCase {
     func testReloadSeesOtherWriters() throws {
         let u = url()
         let a = Ledger(url: u), b = Ledger(url: u)
-        try a.add(digest: "d", mediaId: "1", name: "d.jpg")
+        try a.add(digests: ["d"], mediaId: "1", name: "d.jpg")
         XCTAssertFalse(b.has("d"))
         b.reload()
         XCTAssertTrue(b.has("d"))
@@ -562,7 +563,7 @@ final class TransportGuardTests: XCTestCase {
             try Data(bad.utf8).write(to: u)
             let l = Ledger(url: u)
             XCTAssertThrowsError(try l.checkUsable(), bad)
-            XCTAssertThrowsError(try l.add(digest: "abc", mediaId: "1", name: "a.jpg"), bad)
+            XCTAssertThrowsError(try l.add(digests: ["abc"], mediaId: "1", name: "a.jpg"), bad)
             XCTAssertEqual(try String(contentsOf: u, encoding: .utf8), bad)
         }
         try Data(#"{"published": {"abc": {"media_id": "1"}}}"#.utf8).write(to: u)
@@ -580,6 +581,12 @@ final class TransportGuardTests: XCTestCase {
         XCTAssertNoThrow(try Ledger(url: u).checkUsable())      // first run
         try FileManager.default.createSymbolicLink(atPath: u.path, withDestinationPath: "/nonexistent/p.json")
         XCTAssertThrowsError(try Ledger(url: u).checkUsable())  // the drive it points to is not mounted
+        let folder = dir.appendingPathComponent("folder")       // the same for a link higher up
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: dir.appendingPathComponent("moved"))
+        XCTAssertThrowsError(try Ledger(url: folder.appendingPathComponent("p.json")).checkUsable())
+        XCTAssertThrowsError(try Ledger(url: dir.appendingPathComponent("new.json"),
+                                        legacy: folder.appendingPathComponent("p.json")).checkUsable())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("moved").path))
     }
 
     func testAddKeepsRowsAnotherInstanceWrote() throws {
@@ -587,21 +594,68 @@ final class TransportGuardTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let u = dir.appendingPathComponent("p.json")
         let a = Ledger(url: u), b = Ledger(url: u)
-        try b.add(digest: "bbb", mediaId: "2", name: "b.jpg")
-        try a.add(digest: "aaa", mediaId: "1", name: "a.jpg")
+        try b.add(digests: ["bbb"], mediaId: "2", name: "b.jpg")
+        try a.add(digests: ["aaa"], mediaId: "1", name: "a.jpg")
         let c = Ledger(url: u)
         XCTAssertTrue(c.has("aaa") && c.has("bbb"))
+    }
+
+    func testLinkedLedgerStaysALink() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let real = dir.appendingPathComponent("real/p.json"), link = dir.appendingPathComponent("p.json")
+        try fm.createDirectory(at: real.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        try Data(#"{"published": {}}"#.utf8).write(to: real)
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+        try Ledger(url: link).add(digests: ["abc"], mediaId: "1", name: "a.jpg")
+        XCTAssertNoThrow(try fm.destinationOfSymbolicLink(atPath: link.path))
+        XCTAssertTrue(Ledger(url: real).has("abc"))
+    }
+
+    func testMediaIdChangesOnARepostEvenWhenItCannotBeWritten() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: dir) }
+        let l = Ledger(url: dir.appendingPathComponent("p.json"))
+        try l.add(digests: ["abc"], mediaId: "1", name: "a.jpg")
+        XCTAssertEqual(l.mediaIds(for: ["abc", "new"]), ["abc": "1"])
+        try fm.removeItem(at: dir)
+        try Data().write(to: dir)                 // a file where the folder was: writing must fail
+        XCTAssertThrowsError(try l.add(digests: ["abc"], mediaId: "2", name: "a.jpg"))
+        XCTAssertEqual(l.mediaIds(for: ["abc"]), ["abc": "2"])
+        XCTAssertTrue(l.hasUnsaved)
+    }
+
+    func testAnotherProgramHoldingTheLockStopsPublishing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let u = dir.appendingPathComponent("p.json"), l = Ledger(url: u)
+        try l.checkUsable()
+        let fd = open(u.path + ".lock", O_RDWR)
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)   // free again after checkUsable
+        XCTAssertThrowsError(try l.checkUsable())
+        XCTAssertThrowsError(try l.add(digests: ["abc"], mediaId: "1", name: "a.jpg"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: u.path))
+        close(fd)
+        XCTAssertNoThrow(try l.checkUsable())
+        XCTAssertTrue(Ledger(url: u).has("abc"))          // written by the next check
     }
 
     func testLegacyLedgerThatCannotMoveStopsPublishing() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let old = dir.appendingPathComponent("old.json"), blocker = dir.appendingPathComponent("file")
-        try Data(#"{"published": {}}"#.utf8).write(to: old)
-        try Data().write(to: blocker)
-        XCTAssertThrowsError(try Ledger(url: blocker.appendingPathComponent("p.json"), legacy: old).checkUsable())
-        XCTAssertNoThrow(try Ledger(url: dir.appendingPathComponent("p.json"), legacy: old).checkUsable())
+        let old = dir.appendingPathComponent("old.json"), real = dir.appendingPathComponent("real.json")
+        let new = dir.appendingPathComponent("p.json")
+        try Data(#"{"published": {}}"#.utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(at: old, withDestinationURL: real)   // only regular files are moved
+        XCTAssertThrowsError(try Ledger(url: new, legacy: old).checkUsable()) {
+            XCTAssertTrue($0.localizedDescription.contains("搬不過來"), $0.localizedDescription)
+        }
+        try FileManager.default.removeItem(at: old)
+        try FileManager.default.moveItem(at: real, to: old)
+        XCTAssertNoThrow(try Ledger(url: new, legacy: old).checkUsable())
     }
 
     func testLegacyLedgerMovesOnce() throws {
@@ -1300,6 +1354,38 @@ final class AuditFollowUpTests: XCTestCase {
             XCTFail("must stop")
         } catch {}
         XCTAssertTrue(http.calls.isEmpty)
+    }
+
+    func testACarouselThatCannotBeRecordedIsRememberedWholeAndWrittenLater() async throws {
+        let fm = FileManager.default
+        let files = [try tempJPEG(), try tempJPEG("b.jpg", bytes: [0xFF, 0xD8, 0xFF, 0xE0, 9])]
+        let digests = try files.map { try Files.sha256($0) }
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: dir) }
+        let http = FakeHTTP { method, url, _ in
+            if method == "PUT" { return (200, Data()) }
+            if method == "DELETE" { return (204, Data()) }
+            if url.absoluteString.hasSuffix("/media_publish") {
+                try? fm.removeItem(at: dir)
+                try? Data("x".utf8).write(to: dir)
+                return (200, Data(#"{"id":"900"}"#.utf8))
+            }
+            if url.absoluteString.contains("/media") { return (200, Data(#"{"id":"500"}"#.utf8)) }
+            return (200, Data(#"{"status_code":"FINISHED"}"#.utf8))
+        }
+        let u = dir.appendingPathComponent("p.json"), ledger = Ledger(url: u)
+        let p = Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: http, sleep: { _ in }),
+                          storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: http), ledger: ledger)
+        let items = zip(files, digests).map { PublishItem(url: $0, digest: $1, caption: "") }
+        let id = try await p.publishCarousel(items, caption: "", log: { _ in })
+        XCTAssertEqual(id, "900")
+        XCTAssertTrue(ledger.hasUnsaved)
+        XCTAssertTrue(digests.allSatisfy(ledger.has))
+        XCTAssertThrowsError(try ledger.checkUsable())
+        try fm.removeItem(at: dir)                       // the disk is fine again
+        ledger.reload()
+        XCTAssertFalse(ledger.hasUnsaved)
+        XCTAssertTrue(digests.allSatisfy(Ledger(url: u).has))
     }
 
     func testDiscardRightAfterStageNeverLeavesAnObjectBehind() async throws {

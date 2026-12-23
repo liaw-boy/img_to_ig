@@ -87,10 +87,21 @@ public final class Ledger: @unchecked Sendable {
         reload()
     }
 
-    /// True only when nothing is there: a folder that cannot be opened or a dangling link throws instead.
+    /// True only when nothing is there: a folder that cannot be opened, or a dangling link anywhere in the path
+    /// (a moved folder, an unmounted drive), is not a first run.
     private static func isMissing(_ url: URL) throws -> Bool {
-        do { _ = try FileManager.default.attributesOfItem(atPath: url.path); return false }
-        catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile { return true }
+        let fm = FileManager.default
+        do { _ = try fm.attributesOfItem(atPath: url.path); return false }
+        catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            var folder = url.deletingLastPathComponent()
+            while folder.path != "/" {
+                if (try? fm.destinationOfSymbolicLink(atPath: folder.path)) != nil, !fm.fileExists(atPath: folder.path) {
+                    return false
+                }
+                folder.deleteLastPathComponent()
+            }
+            return true
+        }
     }
 
     private static func read(_ url: URL, legacy: URL?) throws -> [String: Any] {
@@ -99,18 +110,22 @@ public final class Ledger: @unchecked Sendable {
                 guard let legacy, try !isMissing(legacy) else { return ["published": [String: Any]()] }
                 throw IGPubError("舊的已發佈紀錄搬不過來（\(legacy.path)），為避免重複發佈已停止")
             }
-            let raw = try Data(contentsOf: url)
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let raw = try file.read(upToCount: 5_000_001) ?? Data()
             if raw.count <= 5_000_000, let obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
                obj["published"] is [String: Any] { return obj }
         } catch let e as IGPubError { throw e } catch {}
         throw IGPubError("已發佈紀錄讀不出來或已損毀（\(url.path)），為避免重複發佈已停止。請還原或移走這個檔案")
     }
 
-    /// Re-reads the file (picks up writes from another instance or the Python CLI). Keeps the last good rows if it fails.
+    /// Re-reads the file (picks up writes from another instance or the Python CLI) and retries rows that could not be
+    /// written earlier. Keeps the last good rows if it fails.
     public func reload() {
         lock.lock(); defer { lock.unlock() }
         do { data = try Self.read(url, legacy: legacy); loadError = nil }
-        catch { loadError = error }
+        catch { loadError = error; return }
+        if !unsaved.isEmpty { try? flush(wait: 0) }   // still unsaved if it fails: see hasUnsaved
     }
 
     /// Call before publishing anything: throws if past posts cannot be read or a new one could not be recorded.
@@ -119,10 +134,12 @@ public final class Ledger: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if let loadError { throw loadError }
         do {
-            try makeFolder()
-            let probe = url.deletingLastPathComponent().appendingPathComponent(".ledger-\(UUID().uuidString)")
-            try Data("x".utf8).write(to: probe)
-            try FileManager.default.removeItem(at: probe)
+            if !unsaved.isEmpty { try flush() }
+            try withFileLock { target in
+                let probe = target.deletingLastPathComponent().appendingPathComponent(".ledger-\(UUID().uuidString)")
+                try Data("x".utf8).write(to: probe)
+                try FileManager.default.removeItem(at: probe)
+            }
         } catch {
             throw IGPubError("已發佈紀錄寫不進去（\(url.path)），為避免重複發佈已停止：\(error.localizedDescription)")
         }
@@ -146,7 +163,7 @@ public final class Ledger: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var empty = data
         empty["published"] = [String: Any]()
-        try write(empty)
+        try withFileLock { try write(empty, to: $0) }
         data = empty
         unsaved = [:]
         loadError = nil
@@ -162,27 +179,63 @@ public final class Ledger: @unchecked Sendable {
         return published[digest] != nil
     }
 
-    public func add(digest: String, mediaId: String, name: String) throws {
+    /// Posts that are out but only remembered in memory: lost if the app quits before a write succeeds.
+    public var hasUnsaved: Bool {
         lock.lock(); defer { lock.unlock() }
-        unsaved[digest] = ["media_id": mediaId, "file": name,
-                     "at": ISO8601DateFormatter().string(from: Date())]
-        data = try Self.read(url, legacy: legacy)   // keep rows another instance or the CLI added meanwhile
-        var next = data
-        next["published"] = published
-        try write(next)
-        data = next
-        unsaved = [:]
+        return !unsaved.isEmpty
     }
 
-    private func makeFolder() throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+    /// The latest post of each photo; comparing before and after a run shows what went out, re-posts included.
+    public func mediaIds(for digests: [String]) -> [String: String] {
+        lock.lock(); defer { lock.unlock() }
+        let rows = published
+        return digests.reduce(into: [:]) { out, d in
+            if let media = (rows[d] as? [String: Any])?["media_id"] { out[d] = "\(media)" }
+        }
+    }
+
+    /// Records every photo of one post in a single write, so a carousel is never half recorded.
+    public func add(digests: [String], mediaId: String, name: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        let at = ISO8601DateFormatter().string(from: Date())
+        for d in digests { unsaved[d] = ["media_id": mediaId, "file": name, "at": at] }
+        try flush()
+    }
+
+    /// Writes the unsaved rows on top of what is on disk now. Call with `lock` held.
+    private func flush(wait: TimeInterval = 2) throws {
+        try withFileLock(wait: wait) { target in
+            data = try Self.read(url, legacy: legacy)   // keep rows another instance or the CLI added meanwhile
+            var next = data
+            next["published"] = published
+            try write(next, to: target)
+            data = next
+            unsaved = [:]
+        }
+    }
+
+    /// Runs `body` while no other app instance or CLI can write. Passes the real file, so a linked ledger stays a link.
+    /// The lock is a file next to it (same name in igpub/state.py): the ledger itself is replaced on every write.
+    private func withFileLock(wait: TimeInterval = 2, _ body: (URL) throws -> Void) throws {
+        let target = url.resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        let fd = open(target.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw IGPubError("鎖定檔打不開（\(String(cString: strerror(errno)))）") }
+        defer { close(fd) }   // also releases the lock
+        let deadline = Date().addingTimeInterval(wait)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR, Date() < deadline else {
+                throw IGPubError("另一個程式正在使用已發佈紀錄，或這個磁碟不支援鎖定")
+            }
+            usleep(20_000)
+        }
+        try body(target)
     }
 
-    private func write(_ content: [String: Any]) throws {
-        try makeFolder()
+    private func write(_ content: [String: Any], to target: URL) throws {
         let raw = try JSONSerialization.data(withJSONObject: content, options: [.prettyPrinted, .sortedKeys])
-        try raw.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try raw.write(to: target, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
     }
 }

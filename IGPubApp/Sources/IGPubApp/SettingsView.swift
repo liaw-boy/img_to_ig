@@ -380,6 +380,14 @@ private struct PrivacyTab: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.line, lineWidth: 1))
         .onAppear { model.reloadHistory() }
 
+        if model.unsavedPosts {
+            HStack(spacing: Theme.Space.l) {
+                StatusLine(ok: false, text: "有貼文還沒寫入紀錄檔，結束 App 就會遺失。排除磁碟空間、權限，或紀錄檔損毀／被移走的問題後再試一次。")
+                Spacer(minLength: Theme.Space.m)
+                Button("再寫入一次") { model.reloadHistory() }.buttonStyle(.igSecondary)
+            }
+        }
+
         HStack(alignment: .top, spacing: Theme.Space.l) {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 Text("匯出診斷資訊").font(Theme.Font.label).foregroundStyle(Theme.ink)
@@ -396,7 +404,7 @@ private struct PrivacyTab: View {
                     .igCallout()
                 Spacer(minLength: 0)
                 Button("清除紀錄…") { confirmClear = true }.buttonStyle(.igPlain)
-                    .disabled(model.history.isEmpty)
+                    .disabled(model.history.isEmpty || model.busy)
             }
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .card(padding: Theme.cardPaddingCompact)
