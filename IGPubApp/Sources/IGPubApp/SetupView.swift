@@ -348,7 +348,7 @@ private struct IntroStep: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text("你的資料只屬於你").font(Theme.Font.label).foregroundStyle(Theme.ink)
-                    Text("token 與金鑰只存在這台 Mac 的鑰匙圈。App 只連到 Instagram 和你自己的儲存空間，沒有任何中間伺服器。照片暫存時用隨機檔名、短效網址，發佈完立刻刪除。")
+                    Text("token 與金鑰只存在這台 Mac 的鑰匙圈。App 只連到 Instagram、你自己的儲存空間，以及檢查更新用的 GitHub，沒有任何中間伺服器。照片暫存時用隨機檔名、短效網址，發佈完立刻刪除。")
                         .igBody()
                 }
                 Spacer(minLength: 0)

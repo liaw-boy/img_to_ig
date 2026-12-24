@@ -32,7 +32,7 @@ struct PublishView: View {
                 }
             case .edit:
                 PageScaffold(eyebrow: "步驟 3／4", title: "編輯內容",
-                             subtitle: "補文案、替代文字、標記人，左邊即時顯示發佈後的樣子。照片在這一步就會先暫存上傳，之後按發佈就不用再等上傳。",
+                             subtitle: "補文案、替代文字、標記人，左邊即時顯示發佈後的樣子。離開選擇圖片後，照片就會開始暫存上傳，之後按發佈通常不用再等。",
                              wide: true) {
                     EditContent()
                 } footer: {
@@ -474,7 +474,7 @@ private struct StagingCard: View {
             ProgressBar(value: total == 0 ? 0 : Double(ready) / Double(total)).accessibilityLabel("暫存進度")
             Text(failed > 0
                  ? "有 \(failed) 張暫存失敗，不影響發佈：按發佈時會再上傳一次。"
-                 : "這些暫存檔只放在你自己的 R2，隨機檔名；發佈完成會刪除，沒用到的會在下次打開 App 時清掉。")
+                 : "這些暫存檔只放在你自己的 R2，隨機檔名；發佈完成會刪除，沒用到的會在下次開始暫存時清掉。")
                 .font(Theme.Font.caption).foregroundStyle(failed > 0 ? Theme.warnText : Theme.ink3)
         }
         .card(padding: Theme.cardPaddingCompact)
