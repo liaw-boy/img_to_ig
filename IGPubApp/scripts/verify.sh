@@ -15,8 +15,9 @@ swift build 2>&1 | tee .build/verify-build.log | grep -E "warning:|error:" || tr
 grep -q "error:" .build/verify-build.log && { echo "FAIL: build errors"; exit 1; }
 
 step "2/6 unit tests (fake network only)"
-swift test 2>&1 | tee .build/verify-test.log | grep -E "Executed .* tests|error|failed" | tail -5
-grep -q "with 0 failures" .build/verify-test.log || { echo "FAIL: tests"; exit 1; }
+TESTS=0; swift test > .build/verify-test.log 2>&1 || TESTS=$?   # its own exit code: every suite prints a "0 failures" line
+grep -E "Executed .* tests|error|failed" .build/verify-test.log | tail -5
+[ "$TESTS" -eq 0 ] || { echo "FAIL: tests"; exit 1; }
 
 step "3/6 secret scan (source must not contain credentials)"
 if grep -rInE "(EAA[A-Za-z0-9]{20,}|IGQV[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)" Sources scripts Package.swift; then
