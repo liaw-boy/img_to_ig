@@ -6,14 +6,10 @@
 
 **用 Instagram 官方 API 發佈照片到你自己的專業帳號**
 
-*Publish photos to your own Instagram professional account with the official API: a Mac app (macOS 14 or later) and a Python command-line tool. You need your own Meta app and an S3-compatible storage bucket. The interface is in Traditional Chinese.*
+選照片、排順序、寫文案、看過預覽再發佈。Mac App 與 Python 命令列工具兩種用法。
 
-選照片 · 發佈前預覽 · 替代文字 · 標記人 · 合作夥伴 · 單張與多張 · 自動更新
-
-![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
-![Swift 5.9](https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white)
-![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
-![無第三方套件](https://img.shields.io/badge/第三方套件-無-2ea44f)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB)
 ![MIT](https://img.shields.io/badge/授權-MIT-blue)
 
 [下載](https://github.com/liaw-boy/img_to_ig/releases/latest) ·
@@ -22,7 +18,9 @@
 [使用方法](#使用-mac-app) ·
 [API 能做與不能做](#instagram-api-能做與不能做的事) ·
 [隱私與安全](#隱私與安全) ·
-[疑難排解](#疑難排解)
+[更新與回到舊版](#更新與回到舊版) ·
+[疑難排解](#疑難排解) ·
+[English](README.en.md)
 
 <img src="docs/images/select.png" width="820" alt="img_to_ig 的「選擇圖片」步驟：左側是四個發佈步驟，右側是已勾選並編號的四張範例照片">
 
@@ -55,7 +53,7 @@
 
 ## 下載與安裝（Mac App）
 
-需求：**macOS 14 以上**。
+需求：**macOS 14 以上、Apple 晶片（M 系列）的 Mac**。介面是繁體中文。
 
 1. 到 [Releases](https://github.com/liaw-boy/img_to_ig/releases/latest) 下載 `img_to_ig-版本號.dmg`，打開後把 `img_to_ig.app` 拖到旁邊的「應用程式」，再退出磁碟。
    （也可以下載 `.zip`，解壓縮後拖進「應用程式」，裡面是同一個 App。）**請不要直接在 dmg 或「下載」資料夾裡執行**，否則自動更新會無法替換 App。
@@ -291,6 +289,15 @@ Mac App 的單次上限同樣預設 10 則（1 到 25，在「設定 → 發佈�
 
 ---
 
+## 更新與回到舊版
+
+- **更新**：App 每天最多檢查一次，有新版時按「立即更新」；也可以到選單「img_to_ig → 檢查更新…」。命令列工具用 `git pull` 更新。
+- **改了什麼**：寫在 [Releases](https://github.com/liaw-boy/img_to_ig/releases) 每一版的說明。
+- **回到舊版**：App 內的更新只會往新版走，所以要手動換。結束 App，到 Releases 選舊版本，下載 dmg 並取代「應用程式」裡的 App。想留在舊版，到設定關閉自動檢查更新。命令列工具用 `git checkout v版本號` 切換，例如 `git checkout v0.2.1`。
+- **換版本前**：已發佈紀錄在 `~/.img_to_ig/published.json`，先複製一份就能還原。
+
+---
+
 ## 隱私與安全
 
 ### 資料放在哪裡
@@ -362,6 +369,7 @@ macOS 對「簽章身分和建立項目時不同的 App」，讀取時會跳出�
 ## 已知限制
 
 - **尚未確認能用真實 Instagram 帳號從頭到尾完成發佈。** 只有部分步驟實際送到 Instagram 過（見下面 `@帳號` 那一項）；端點與參數依官方文件撰寫，自動測試只用假的網路回應。
+- 目前發佈的 0.2.2 如果讀不到已發佈紀錄（檔案損毀），會當成沒有紀錄，同一張照片可能再發一次。原始碼已改成停下來並提示，會隨下一版發佈。
 - 標記人的座標是否以「裁切後的畫面」為基準，文件沒有明講，要實測確認。
 - App 用自簽憑證簽章；憑證如果遺失或更換，所有人都要手動重新安裝一次。
 - Meta 後台常改版，精靈中的按鈕名稱可能與你看到的不同。
