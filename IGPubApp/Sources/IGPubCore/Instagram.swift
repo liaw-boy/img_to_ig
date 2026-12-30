@@ -253,11 +253,12 @@ public struct InstagramClient {
             }
             return try id(checked(status, payload))
         } catch {
-            switch await stateAfterPublish(containerId, waits: refused ? [0] : [0, 2, 5, 10]) {
+            let state = await stateAfterPublish(containerId, waits: refused ? [0] : [0, 2, 5, 10])
+            switch state {
             case "PUBLISHED": return Ledger.publishedPrefix + containerId
             case "ERROR", "EXPIRED": throw error
             default:   // FINISHED too: the request may still be on its way through Instagram
-                if refused { throw error }
+                if refused, state != nil { throw error }   // a refusal nobody could check is not proof
                 throw UnconfirmedPost(reason: error.localizedDescription)
             }
         }

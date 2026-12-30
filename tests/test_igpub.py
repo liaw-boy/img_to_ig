@@ -354,7 +354,7 @@ class CliTest(unittest.TestCase):
 
     def test_refused_post_leaves_the_record_as_it_was(self):
         digest = files.sha256(self.photo)
-        refused = [(400, {"error": {"code": 9, "message": "limit"}}), TimeoutError()]
+        refused = [(400, {"error": {"code": 9, "message": "limit"}}), (200, {"status_code": "FINISHED"})]
         failed = [TimeoutError(), (200, {"status_code": "ERROR"})]
         for answers in (refused, failed):
             code, _, _ = self.publish_with(*self.READY, *answers, (204, b""))
@@ -367,7 +367,8 @@ class CliTest(unittest.TestCase):
     def test_not_out_yet_or_unreadable_refusal_counts_as_unknown(self):
         finished = (200, {"status_code": "FINISHED"})
         for answers in ([TimeoutError()] + [finished] * 4,
-                        [(400, {"error": {"code": None}})] + [TimeoutError()] * 4):
+                        [(400, {"error": {"code": None}})] + [TimeoutError()] * 4,
+                        [(400, {"error": {"code": 4, "message": "limit"}}), TimeoutError()]):
             with self.subTest(answers=answers):
                 self.state.unlink(missing_ok=True)
                 code, err, _ = self.publish_with(*self.READY, *answers, (204, b""))
@@ -413,7 +414,7 @@ class CliTest(unittest.TestCase):
                 if url.endswith("/media_publish"):
                     Ledger(self.state).add([digest], "777", "a.jpg")
                 return super().__call__(method, url, *a, **k)
-        with mock.patch.object(cli, "http", App([*self.READY, (400, {"error": {"code": 9}}), TimeoutError(), (204, b"")])):
+        with mock.patch.object(cli, "http", App([*self.READY, (400, {"error": {"code": 9}}), (200, {"status_code": "FINISHED"}), (204, b"")])):
             self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
         self.assertIn('"777"', self.state.read_text())
 
@@ -429,7 +430,7 @@ class CliTest(unittest.TestCase):
                     seen.append(Ledger(self.state).media_ids(digests))
                 return super().__call__(method, url, *a, **k)
         fake = Spy([*self.READY, *self.READY, (200, {"id": "C3"}), (200, {"status_code": "FINISHED"}),
-                    (400, {"error": {"code": 9}}), TimeoutError(), (204, b""), (204, b"")])
+                    (400, {"error": {"code": 9}}), (200, {"status_code": "FINISHED"}), (204, b""), (204, b"")])
         with mock.patch.object(cli, "http", fake):
             self.assertEqual(self.run_cli("publish", str(self.dir), "--carousel", "--again"), 1)
         self.assertEqual(seen, [dict.fromkeys(digests, "unconfirmed:C3")])

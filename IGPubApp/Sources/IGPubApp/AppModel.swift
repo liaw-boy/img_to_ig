@@ -401,7 +401,7 @@ final class AppModel: ObservableObject {
         skipped = bad.map { "\($0.0.lastPathComponent)：\($0.1)" }
         for u in ok {
             guard let digest = try? Files.sha256(u) else { continue }
-            let done = ledger.has(digest)
+            let posted = ledger.mediaIds(for: [digest])[digest], done = posted != nil
             let size = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             switch Files.addAction(url: u, digest: digest, listed: items.map { ($0.url, $0.digest) }) {
             case .alreadyListed: continue
@@ -417,7 +417,7 @@ final class AppModel: ObservableObject {
                 items[i].thumbnail = Self.thumbnail(u)
                 items[i].bytes = size
                 items[i].alreadyPublished = now.published
-                items[i].posted = ledger.mediaIds(for: [digest])[digest] ?? items[i].posted
+                items[i].posted = posted ?? items[i].posted
                 if !now.picked { picks.remove([items[i].id]) }
                 continue
             case .add: break
@@ -426,7 +426,7 @@ final class AppModel: ObservableObject {
             let txt = u.deletingPathExtension().appendingPathExtension("txt")
             let fromFile = !cap.isEmpty && FileManager.default.fileExists(atPath: txt.path) ? txt.lastPathComponent : nil
             let item = PhotoItem(url: u, digest: digest, caption: cap,
-                                 alreadyPublished: done, posted: ledger.mediaIds(for: [digest])[digest], thumbnail: Self.thumbnail(u), bytes: size,
+                                 alreadyPublished: done, posted: posted, thumbnail: Self.thumbnail(u), bytes: size,
                                  captionFile: fromFile)
             items.append(item)
             if !done { picks.add([item.id]) }
@@ -512,6 +512,11 @@ final class AppModel: ObservableObject {
               let token = secrets.get(SecretName.accessToken),
               let ak = secrets.get(SecretName.s3AccessKey), let sk = secrets.get(SecretName.s3SecretKey) else { return }
         setError(nil)
+        busy = true
+        defer { busy = false }
+        // Taken before the wait below, checked after it: photos dropped in meanwhile were never confirmed.
+        let picked = chosen
+        let stager = await validStager()
         do { try ledger.checkUsable() } catch { setError(error); return }
         // Posted since the photo was added (by the CLI, or the ledger was unreadable then): let the user decide again.
         let repeats = markPublished()
@@ -519,14 +524,11 @@ final class AppModel: ObservableObject {
             errorText = "有 \(repeats) 張已經在發佈紀錄裡，已自動取消勾選。確認後再按一次發佈。"
             return
         }
-        busy = true
         log = []
-        defer { busy = false }
         let http = URLSessionHTTP()
         let pub = Publisher(ig: InstagramClient(config: cfg, token: token, http: http),
                             storage: TempStorage(config: cfg, accessKey: ak, secretKey: sk, http: http),
-                            ledger: ledger, shrinkOversize: autoShrink, stager: await validStager())
-        let picked = chosen
+                            ledger: ledger, shrinkOversize: autoShrink, stager: stager)
         let before = ledger.mediaIds(for: picked.map(\.digest))
         let carousel = mode == .carousel
         progress = picked.map { ProgressRow(name: $0.url.lastPathComponent) }

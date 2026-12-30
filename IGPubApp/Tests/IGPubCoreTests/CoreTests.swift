@@ -1659,7 +1659,7 @@ final class LostPublishAnswerTests: XCTestCase {
     }
 
     func testClearRefusalIsNotRecorded() async throws {
-        let refused = Net(publish: { _ in (400, #"{"error":{"code":9,"message":"limit"}}"#) }, status: { throw URLError(.timedOut) })
+        let refused = Net(publish: { _ in (400, #"{"error":{"code":9,"message":"limit"}}"#) }, status: Self.says("FINISHED"))
         let broken = Net(publish: Self.timeout, status: Self.says("ERROR"))
         for net in [refused, broken] {
             let (p, ledger) = setUp(net)
@@ -1670,6 +1670,15 @@ final class LostPublishAnswerTests: XCTestCase {
             XCTAssertFalse(ledger.has(list[0].digest))
             XCTAssertEqual(net.publishCalls, 1)
         }
+    }
+
+    func testRefusalThatCannotBeCheckedIsUnconfirmed() async throws {
+        let (p, ledger) = setUp(Net(publish: { _ in (400, #"{"error":{"code":4,"message":"limit"}}"#) }, status: { throw URLError(.timedOut) }))
+        let item = try items()[0]
+        do { _ = try await p.publishSingles([item], log: { _ in }); XCTFail("must stop") } catch {
+            XCTAssertTrue(error.localizedDescription.contains("無法確認"), error.localizedDescription)
+        }
+        XCTAssertTrue(ledger.has(item.digest))
     }
 
     func testCarouselWithLostAnswer() async throws {

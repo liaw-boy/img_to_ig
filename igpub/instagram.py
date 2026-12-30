@@ -116,7 +116,7 @@ class Client:
             state = self._state_after_publish(container_id, (0,) if refused else (0, 2, 5, 10))
             if state == "PUBLISHED":
                 return f"published:{container_id}"
-            if refused or state in ("ERROR", "EXPIRED"):
+            if state in ("ERROR", "EXPIRED") or (refused and state):   # a refusal nobody could check is not proof
                 raise
             raise UnconfirmedPost(str(e)) from None   # FINISHED too: the request may still be on its way through Instagram
 
