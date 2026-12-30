@@ -54,10 +54,12 @@ echo "ok: build/img_to_ig.app signed (ad-hoc, hardened runtime)"
 
 step "6/6 launch smoke test"
 # Run a throw-away COPY and stop only that process (by PID). Never `open` or quit by name: that would close an
-# instance somebody is using (e.g. in the middle of publishing). IMG_TO_IG_SMOKE_TEST keeps it off the Keychain and network.
+# instance somebody is using (e.g. in the middle of publishing). IMG_TO_IG_SMOKE_TEST keeps it off the Keychain and network,
+# and the temporary home keeps it off the published-post record of whoever runs this.
 SMOKE="$(mktemp -d)"
+mkdir "$SMOKE/home"
 cp -R build/img_to_ig.app "$SMOKE/img_to_ig.app"
-IMG_TO_IG_SMOKE_TEST=1 "$SMOKE/img_to_ig.app/Contents/MacOS/img_to_ig" >/dev/null 2>&1 &
+CFFIXED_USER_HOME="$SMOKE/home" IMG_TO_IG_SMOKE_TEST=1 "$SMOKE/img_to_ig.app/Contents/MacOS/img_to_ig" >/dev/null 2>&1 &
 PID=$!
 sleep 4
 if kill -0 "$PID" 2>/dev/null; then echo "ok: app stayed up for 4 seconds"; kill "$PID" 2>/dev/null || true; else echo "FAIL: app did not stay up"; rm -rf "$SMOKE"; exit 1; fi
