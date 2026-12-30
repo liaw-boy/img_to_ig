@@ -293,7 +293,7 @@ Mac App 的單次上限同樣預設 10 則（1 到 25，在「設定 → 發佈�
 
 - **更新**：App 每天最多檢查一次，有新版時按「立即更新」；也可以到選單「img_to_ig → 檢查更新…」。命令列工具用 `git pull` 更新。
 - **改了什麼**：寫在 [Releases](https://github.com/liaw-boy/img_to_ig/releases) 每一版的說明。
-- **回到舊版**：App 內的更新只會往新版走，所以要手動換。結束 App，到 Releases 選舊版本，下載 dmg 並取代「應用程式」裡的 App。想留在舊版，到設定關閉自動檢查更新。命令列工具用 `git checkout v版本號` 切換，例如 `git checkout v0.2.1`。
+- **回到舊版**：App 內的更新只會往新版走，所以要手動換。結束 App，到 Releases 選舊版本，下載後取代「應用程式」裡的 App。0.2.1 起有 dmg；0.1.0 與 0.2.0 只有 zip，解壓縮後取代即可。想留在舊版，到設定關閉自動檢查更新。命令列工具用 `git checkout v版本號` 切換，例如 `git checkout v0.2.1`。
 - **換版本前**：已發佈紀錄在 `~/.img_to_ig/published.json`，先複製一份就能還原。
 
 ---

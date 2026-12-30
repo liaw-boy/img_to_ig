@@ -135,7 +135,7 @@ Photos must be JPEG with a ratio from 4:5 to 1.91:1. In a multi-photo post, all 
 | List of published photos (hash, post id, file name) | `~/.img_to_ig/published.json` |
 | Photos | Your own storage, only until they are published or cleared |
 
-The app connects to `graph.instagram.com`, your own storage, and GitHub for updates. The token is only sent to Instagram. There are no analytics. Settings has a button that removes all data.
+The app connects to `graph.instagram.com`, your own storage, and GitHub for updates. The token is only sent to Instagram. There are no analytics. Settings has a button that removes the keychain item, settings and preferences. The list of published photos is **kept by default** so that nothing is published twice; tick the option to clear it as well if you want it gone.
 
 An update is installed only if it is newer, comes from GitHub, matches its SHA-256 and carries the same signing identity as the app you have. Report security problems as described in [SECURITY.md](SECURITY.md).
 
@@ -143,7 +143,7 @@ An update is installed only if it is newer, comes from GitHub, matches its SHA-2
 
 - **Update**: the app checks at most once a day and installs a new version when you press update. For the command line, use `git pull`.
 - **What changed**: see the notes of each version on [Releases](https://github.com/liaw-boy/img_to_ig/releases).
-- **Go back**: the built-in update only moves forward. Quit the app, download the older dmg from Releases and replace the app in Applications. To stay there, turn off automatic checks in Settings. For the command line, use a tag, for example `git checkout v0.2.1`.
+- **Go back**: the built-in update only moves forward. Quit the app, download the older version from Releases and replace the app in Applications. Versions from 0.2.1 have a dmg; 0.1.0 and 0.2.0 only have a zip, which you unzip first. To stay there, turn off automatic checks in Settings. For the command line, use a tag, for example `git checkout v0.2.1`.
 - **Before changing versions**: copy `~/.img_to_ig/published.json` so you can restore the list of published photos.
 
 ## Known limits
