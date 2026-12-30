@@ -1148,7 +1148,7 @@ final class FailureReportingTests: XCTestCase {
     }
 
     func testFailureNamesTheStepAndStillDeletesUploads() async throws {
-        let f = try tempJPEG(); let g = try tempJPEG("b.jpg")
+        let f = try tempJPEG(); let g = try tempJPEG("b.jpg", bytes: [0xFF, 0xD8, 0xFF, 0xE0, 9])
         let items = [PublishItem(url: f, digest: try Files.sha256(f), caption: ""), PublishItem(url: g, digest: try Files.sha256(g), caption: "")]
         let lock = NSLock(); var deletes = 0
         let http = FakeHTTP { method, url, _ in
@@ -1549,10 +1549,119 @@ final class LostPublishAnswerTests: XCTestCase {
         XCTAssertTrue(PostRecord.group(ledger.entries()).first?.label.contains("未確認") == true)
     }
 
-    func testClearRefusalOrStillUnpublishedIsNotRecorded() async throws {
+    func testNotOutYetCountsAsUnknown() async throws {
+        let (p, ledger) = setUp(Net(publish: Self.timeout, status: Self.says("FINISHED")))   // it may still go out later
+        let item = try items()[0]
+        do { _ = try await p.publishSingles([item], log: { _ in }); XCTFail("must stop") } catch {
+            XCTAssertTrue(error.localizedDescription.contains("無法確認"), error.localizedDescription)
+        }
+        XCTAssertTrue(ledger.has(item.digest))
+    }
+
+    func testRecordedBeforeTheRequestSoACrashCannotPostTwice() async throws {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
+        let list = try items(), digests = list.map(\.digest)
+        let net = Net(publish: { n in
+            let onDisk = Ledger(url: u)
+            XCTAssertTrue(onDisk.has(digests[n - 1]))
+            XCTAssertTrue(onDisk.entries().first { $0.id == digests[n - 1] }?.mediaId.hasPrefix(Ledger.unconfirmedPrefix) == true)
+            return (200, #"{"id":"\#(900 + n)"}"#)
+        }, status: Self.says("FINISHED"))
+        let p = Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: net, sleep: { _ in }),
+                          storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: net), ledger: Ledger(url: u))
+        _ = try await p.publishSingles(list, log: { _ in })
+        XCTAssertEqual(Ledger(url: u).mediaIds(for: digests), [digests[0]: "901", digests[1]: "902"])
+    }
+
+    func testPhotoPublishedByTheCommandLineMeanwhileIsNotSent() async throws {
+        for before in [nil, "900"] {      // new, or posted again on purpose
+            let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
+            let list = try items(), digests = list.map(\.digest)
+            if let before { try Ledger(url: u).add(digests: digests, mediaId: before, name: "x") }
+            let net = Net(publish: { _ in (200, #"{"id":"901"}"#) }, status: Self.says("FINISHED"))
+            let p = Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: net, sleep: { _ in }),
+                              storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: net), ledger: Ledger(url: u))
+            let other: @Sendable (String) -> Void = {
+                if $0.hasPrefix("上傳 a.jpg") { try? Ledger(url: u).add(digests: [digests[0]], mediaId: "777", name: "a.jpg") }
+            }
+            do { _ = try await p.publishSingles(list, log: other); XCTFail("must stop") } catch {}
+            XCTAssertEqual(net.publishCalls, 0)
+            XCTAssertEqual(Ledger(url: u).mediaIds(for: digests)[digests[0]], "777")
+        }
+    }
+
+    func testRefusedRepostKeepsTheOldRecord() async throws {
+        let (p, ledger) = setUp(Net(publish: { _ in (400, #"{"error":{"code":9,"message":"limit"}}"#) }, status: Self.says("FINISHED")))
+        let item = try items()[0]
+        try ledger.add(digests: [item.digest], mediaId: "900", name: "a.jpg")
+        _ = try? await p.publishSingles([item], log: { _ in })
+        XCTAssertEqual(ledger.mediaIds(for: [item.digest]), [item.digest: "900"])
+    }
+
+    func testRefusedCarouselGivesEveryRowBack() async throws {
+        let (p, ledger) = setUp(Net(publish: { _ in (400, #"{"error":{"code":9,"message":"limit"}}"#) }, status: Self.says("FINISHED")))
+        let list = try items(), digests = list.map(\.digest)
+        try ledger.add(digests: [digests[1]], mediaId: "900", name: "b.jpg")
+        do { _ = try await p.publishCarousel(list, caption: "", log: { _ in }); XCTFail("must fail") } catch {}
+        XCTAssertEqual(ledger.mediaIds(for: digests), [digests[1]: "900"])
+    }
+
+    func testRefusalKeepsWhatAnotherProgramRecordedSince() async throws {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
+        let item = try items()[0], digest = item.digest
+        let net = Net(publish: { _ in
+            try Ledger(url: u).add(digests: [digest], mediaId: "777", name: "a.jpg")
+            return (400, #"{"error":{"code":9,"message":"limit"}}"#)
+        }, status: Self.says("FINISHED"))
+        let p = Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: net, sleep: { _ in }),
+                          storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: net), ledger: Ledger(url: u))
+        _ = try? await p.publishSingles([item], log: { _ in })
+        XCTAssertEqual(Ledger(url: u).mediaIds(for: [digest]), [digest: "777"])
+    }
+
+    func testNothingGoesOutWhenItCannotBeRecordedFirst() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let net = Net(publish: { _ in (200, #"{"id":"901"}"#) }, status: Self.says("FINISHED"))
+        let p = Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: net, sleep: { _ in }),
+                          storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: net),
+                          ledger: Ledger(url: dir.appendingPathComponent("p.json")))
+        do {
+            _ = try await p.publishSingles([try items()[0]], log: { _ in      // the record folder turns into a file midway
+                try? FileManager.default.removeItem(at: dir)
+                try? Data("x".utf8).write(to: dir)
+            })
+            XCTFail("must stop")
+        } catch {}
+        XCTAssertEqual(net.publishCalls, 0)
+    }
+
+    func testPostedByAnotherProgramSinceThePhotoWasLastSeen() throws {
+        let ledger = Ledger(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json"))
+        try ledger.add(digests: ["new", "known", "again"], mediaId: "2", name: "x")
+        let seen: [(digest: String, posted: String?)] = [("none", nil), ("new", nil), ("known", "2"), ("again", "1")]
+        XCTAssertEqual(ledger.newlyPosted(seen), [1, 3])
+    }
+
+    func testDamagedRowCountsAsPostedAndCanStillBePostedAgain() async throws {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
+        let list = try items(), digests = list.map(\.digest)
+        try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["published": [digests[0]: "x", digests[1]: [String: Any]()]]).write(to: u)
+        let ledger = Ledger(url: u)
+        XCTAssertEqual(ledger.newlyPosted(digests.map { ($0, nil) }), [0, 1])
+        XCTAssertEqual(ledger.newlyPosted(digests.map { ($0, ledger.mediaIds(for: [$0])[$0]) }), [])
+        let net = Net(publish: { n in (200, #"{"id":"\#(900 + n)"}"#) }, status: Self.says("FINISHED"))
+        let p = Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: net, sleep: { _ in }),
+                          storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: net), ledger: ledger)
+        _ = try await p.publishSingles(list, log: { _ in })
+        XCTAssertEqual(net.publishCalls, 2)
+    }
+
+    func testClearRefusalIsNotRecorded() async throws {
         let refused = Net(publish: { _ in (400, #"{"error":{"code":9,"message":"limit"}}"#) }, status: { throw URLError(.timedOut) })
-        let waiting = Net(publish: Self.timeout, status: Self.says("FINISHED"))
-        for net in [refused, waiting] {
+        let broken = Net(publish: Self.timeout, status: Self.says("ERROR"))
+        for net in [refused, broken] {
             let (p, ledger) = setUp(net)
             let list = try items()
             do { _ = try await p.publishSingles(list, log: { _ in }); XCTFail("must fail") } catch {
@@ -1605,6 +1714,20 @@ final class AddPhotoTests: XCTestCase {
         XCTAssertEqual(Files.addAction(url: a, digest: "2", listed: listed), .changed(0))       // exported again in place
         XCTAssertEqual(Files.addAction(url: b, digest: "1", listed: listed), .sameContent(0))   // a copy under another name
         XCTAssertEqual(Files.addAction(url: a, digest: "2", listed: listed + [(url: b, digest: "2")]), .sameContent(1))
+    }
+
+    func testReplacedPhotoIsNeverTickedByItself() {
+        // (went out before, ticked, new file already published) -> (marked as published, ticked)
+        XCTAssertTrue(Files.replaced(published: true, picked: false, inLedger: false) == (true, false))
+        XCTAssertTrue(Files.replaced(published: false, picked: false, inLedger: false) == (false, false))
+        XCTAssertTrue(Files.replaced(published: false, picked: true, inLedger: false) == (false, true))
+        XCTAssertTrue(Files.replaced(published: false, picked: true, inLedger: true) == (true, false))
+    }
+
+    func testCaptionFileWithByteOrderMark() throws {
+        let p = try tempJPEG()
+        try Data([0xEF, 0xBB, 0xBF, 0x61]).write(to: p.deletingPathExtension().appendingPathExtension("txt"))
+        XCTAssertEqual(Files.captionText(for: p, defaultCaption: "").unicodeScalars.count, 1)
     }
 
     func testTooLongCaptionFileIsKeptSoItBlocksPublishing() throws {

@@ -97,14 +97,18 @@ public struct Publisher {
         catch { throw IGPubError("\(what) 失敗：\(error.localizedDescription)") }
     }
 
-    /// Publishes a finished container. When nobody can tell whether the post went out, it is recorded as
-    /// unconfirmed, so pressing Publish again cannot post it twice.
-    private func publish(_ cid: String, _ what: String, digests: [String], name: String) async throws -> String {
+    /// Publishes a finished container. It is recorded as unconfirmed before the request goes out, and stays so when
+    /// nobody can tell whether the post is out: pressing Publish again cannot post it twice.
+    private func publish(_ cid: String, _ what: String, digests: [String], name: String,
+                         expected: [String: String]) async throws -> String {
+        let old = try await step(what) { try ledger.claim(digests: digests, containerId: cid, name: name, expected: expected) }
         do { return try await step(what) { try await ig.publish(cid) } }
         catch let e as UnconfirmedPost {
-            try? ledger.add(digests: digests, mediaId: Ledger.unconfirmedPrefix + cid, name: name)   // in memory if it fails: hasUnsaved
             throw IGPubError("\(what) 的結果無法確認：\(e.reason)。貼文可能已經發出，請先到 Instagram 查看。"
                              + "為避免重複發佈，已先記為發佈過；如果確定沒有發出，重新勾選就能再發一次")
+        } catch {
+            try? ledger.unclaim(digests: digests, containerId: cid, old: old)   // if it fails it stays unconfirmed, which is the safe side
+            throw error
         }
     }
 
@@ -112,6 +116,7 @@ public struct Publisher {
     public func publishSingles(_ items: [PublishItem], log: (String) -> Void) async throws -> [String] {
         var done: [String] = []
         for item in items { try item.options.validate(); try item.extras.validate() }   // fail before any upload
+        let expected = ledger.mediaIds(for: items.map(\.digest))   // what the user saw when they pressed Publish
         try preflight(items)                                                           // ...or any post goes out
         for item in items {
             let name = item.url.lastPathComponent
@@ -126,7 +131,7 @@ public struct Publisher {
                 }
                 log("等待 Instagram 處理…")
                 try await step("等待 Instagram 處理 \(name)") { try await ig.waitFinished(cid) }
-                let media = try await publish(cid, "發佈 \(name)", digests: [item.digest], name: name)
+                let media = try await publish(cid, "發佈 \(name)", digests: [item.digest], name: name, expected: expected)
                 do { try ledger.add(digests: [item.digest], mediaId: media, name: name) }
                 catch { unrecorded = true; log("警告：\(name) 已發佈，但沒能寫入已發佈紀錄，請不要重複發佈這一張") }
                 log("已發佈 \(name)：\(media)")
@@ -164,6 +169,7 @@ public struct Publisher {
         }
         for item in items { try item.options.validate() }
         try extras.validate()
+        let expected = ledger.mediaIds(for: items.map(\.digest))   // what the user saw when they pressed Publish
         try preflight(items)
         let keys = KeyBox()
         do {
@@ -186,7 +192,7 @@ public struct Publisher {
             guard ids.count == items.count else { throw IGPubError("有照片沒有處理完成，已停止") }
             let parent = try await step("合成多張貼文") { try await ig.createCarousel(children: ids, caption: caption, extras: extras) }
             try await step("等待多張貼文處理") { try await ig.waitFinished(parent) }
-            let media = try await publish(parent, "發佈多張貼文", digests: items.map(\.digest), name: "carousel")
+            let media = try await publish(parent, "發佈多張貼文", digests: items.map(\.digest), name: "carousel", expected: expected)
             do { try ledger.add(digests: items.map(\.digest), mediaId: media, name: "carousel") }
             catch { log("警告：貼文已發佈，但沒能寫入已發佈紀錄，請不要重複發佈") }
             log("已發佈多張貼文（\(items.count) 張）：\(media)")

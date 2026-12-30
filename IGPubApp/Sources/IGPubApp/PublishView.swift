@@ -306,7 +306,8 @@ private struct PhotoTile: View {
                         Text(model.autoShrink ? "發佈時縮小" : "超過 8 MB，原檔上傳").font(Theme.Font.caption).foregroundStyle(Theme.warnText)
                     }
                     if item.alreadyPublished {
-                        Text(picked ? "已發過，仍會再發" : "已發過")
+                        let known = item.posted?.hasPrefix(Ledger.unconfirmedPrefix) == true ? "未確認是否發出" : "已發過"
+                        Text(picked ? known + "，仍會再發" : known)
                             .font(Theme.Font.caption).foregroundStyle(Theme.warnText)
                     }
                 }
@@ -556,7 +557,7 @@ private struct SendContent: View {
     private func gridColumn(_ picked: [PhotoItem]) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             ProfileGridPreview(posts: (model.mode == .carousel ? Array(picked.prefix(1)) : picked).map {
-                .init(id: $0.id, url: $0.url, thumbnail: $0.thumbnail, isCarousel: model.mode == .carousel)
+                .init(id: $0.digest, url: $0.url, thumbnail: $0.thumbnail, isCarousel: model.mode == .carousel)
             })
             Text("主頁縮圖取照片正中間的 3:4，發佈時無法指定；要換位置，發佈後在 Instagram App 的「調整預覽」修改。")
                 .font(Theme.Font.caption).foregroundStyle(Theme.ink3)

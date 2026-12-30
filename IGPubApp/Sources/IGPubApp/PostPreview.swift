@@ -21,7 +21,7 @@ struct PostPreview: View {
     var onPlaceTag: ((Int, CGPoint) -> Void)?
 
     @Environment(\.colorScheme) private var scheme
-    @State private var big: [UUID: NSImage] = [:]
+    @State private var big: [String: NSImage] = [:]
     @State private var expanded = false
 
     // Instagram's own light/dark feed colors, kept apart from the app theme on purpose.
@@ -52,7 +52,7 @@ struct PostPreview: View {
         .background(bg)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.gray.opacity(0.35), lineWidth: 1))
-        .task(id: items.map(\.id)) { await loadBig() }
+        .task(id: items.map(\.digest)) { await loadBig() }
         .onChange(of: items.count) { _, n in if index >= n { index = max(0, n - 1) } }
     }
 
@@ -88,7 +88,7 @@ struct PostPreview: View {
         let h = width / ratio
         return ZStack {
             Color.gray.opacity(0.2)
-            if let c = current, let img = big[c.id] ?? c.thumbnail {
+            if let c = current, let img = big[c.digest] ?? c.thumbnail {
                 Image(nsImage: img).resizable().scaledToFill()
                     .frame(width: width, height: h).clipped()
             }
@@ -196,10 +196,10 @@ struct PostPreview: View {
     }
 
     private func loadBig() async {
-        for p in items where big[p.id] == nil {
+        for p in items where big[p.digest] == nil {
             let url = p.url
             let img = await Task.detached(priority: .utility) { AppModel.thumbnail(url, maxPixel: 1200) }.value
-            if let img { big[p.id] = img }
+            if let img { big[p.digest] = img }
         }
     }
 }

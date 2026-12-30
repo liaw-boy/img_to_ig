@@ -7,7 +7,7 @@ struct ProfileGridPreview: View {
     /// One tile per post, in publishing order.
     let posts: [Post]
     struct Post: Identifiable {
-        let id: UUID            // the post's first photo
+        let id: String          // digest of the post's first photo
         let url: URL
         let thumbnail: NSImage?
         let isCarousel: Bool
@@ -17,7 +17,7 @@ struct ProfileGridPreview: View {
     private let columns = 3, gap: CGFloat = 2
 
     @Environment(\.colorScheme) private var scheme
-    @State private var sharp: [UUID: NSImage] = [:]
+    @State private var sharp: [String: NSImage] = [:]
 
     /// Newest first, like the grid: the last post published lands top left.
     private var newTiles: [Post] { Array(posts.reversed().prefix(Self.maxNewTiles)) }

@@ -64,6 +64,11 @@ public enum Files {
         return listed.firstIndex { $0.url == url }.map { .changed($0) } ?? .add
     }
 
+    /// A listed photo whose file was exported again: one that already went out stays marked, and nothing gets ticked by itself.
+    public static func replaced(published: Bool, picked: Bool, inLedger: Bool) -> (published: Bool, picked: Bool) {
+        (published || inLedger, picked && !inLedger)
+    }
+
     /// <name>.txt next to the photo, else the default. Too long text is kept, so that it is seen and shortened.
     public static func captionText(for url: URL, defaultCaption: String) -> String {
         var text = defaultCaption
@@ -72,7 +77,7 @@ public enum Files {
            a[.type] as? FileAttributeType == .typeRegular, let file = try? FileHandle(forReadingFrom: side) {
             defer { try? file.close() }
             if let data = try? file.read(upToCount: 200_000) ?? Data() {   // a bigger file is over the limit anyway
-                text = String(decoding: data, as: UTF8.self)
+                text = String(decoding: data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data, as: UTF8.self)
             }
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)

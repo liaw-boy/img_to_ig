@@ -9,6 +9,7 @@ struct PhotoItem: Identifiable {
     var digest: String
     var caption: String
     var alreadyPublished: Bool
+    var posted: String?        // the media id the user was shown it with; another one means it was posted since
     var thumbnail: NSImage?
     var bytes: Int = 0
     var captionFile: String?   // name of the sibling .txt the caption came from
@@ -407,12 +408,17 @@ final class AppModel: ObservableObject {
             case .sameContent(let i):
                 skipped.append("\(u.lastPathComponent)：和已加入的 \(items[i].url.lastPathComponent) 是同一張照片")
                 continue
+            case .changed where busy:
+                skipped.append("\(u.lastPathComponent)：正在發佈，請等發佈完成再加入新的版本")
+                continue
             case .changed(let i):      // exported again under the same name: take the new photo, keep what was typed
+                let now = Files.replaced(published: items[i].alreadyPublished, picked: isPicked(items[i].id), inLedger: done)
                 items[i].digest = digest
                 items[i].thumbnail = Self.thumbnail(u)
                 items[i].bytes = size
-                items[i].alreadyPublished = done
-                if done { picks.remove([items[i].id]) } else { picks.add([items[i].id]) }
+                items[i].alreadyPublished = now.published
+                items[i].posted = ledger.mediaIds(for: [digest])[digest] ?? items[i].posted
+                if !now.picked { picks.remove([items[i].id]) }
                 continue
             case .add: break
             }
@@ -420,7 +426,7 @@ final class AppModel: ObservableObject {
             let txt = u.deletingPathExtension().appendingPathExtension("txt")
             let fromFile = !cap.isEmpty && FileManager.default.fileExists(atPath: txt.path) ? txt.lastPathComponent : nil
             let item = PhotoItem(url: u, digest: digest, caption: cap,
-                                 alreadyPublished: done, thumbnail: Self.thumbnail(u), bytes: size,
+                                 alreadyPublished: done, posted: ledger.mediaIds(for: [digest])[digest], thumbnail: Self.thumbnail(u), bytes: size,
                                  captionFile: fromFile)
             items.append(item)
             if !done { picks.add([item.id]) }
@@ -487,15 +493,16 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    /// Marks and unticks photos the ledger knows but the list does not yet. Returns how many.
+    /// Marks and unticks photos posted since they were added or last posted from here. Returns how many it unticked.
     private func markPublished() -> Int {
-        var n = 0
-        for i in items.indices where ledger.has(items[i].digest) && !items[i].alreadyPublished {
+        let new = ledger.newlyPosted(items.map { ($0.digest, $0.posted) })
+        let unticked = new.filter { isPicked(items[$0].id) }.count
+        for i in new {
             items[i].alreadyPublished = true
+            items[i].posted = ledger.mediaIds(for: [items[i].digest])[items[i].digest]
             picks.remove([items[i].id])
-            n += 1
         }
-        return n
+        return unticked
     }
 
     func publish() async {
@@ -509,7 +516,7 @@ final class AppModel: ObservableObject {
         // Posted since the photo was added (by the CLI, or the ledger was unreadable then): let the user decide again.
         let repeats = markPublished()
         if repeats > 0 {
-            errorText = "有 \(repeats) 張其實已經發佈過，已自動取消勾選。確認後再按一次發佈。"
+            errorText = "有 \(repeats) 張已經在發佈紀錄裡，已自動取消勾選。確認後再按一次發佈。"
             return
         }
         busy = true
@@ -567,7 +574,10 @@ final class AppModel: ObservableObject {
             // Singles: photos that already went out must not be posted again by pressing Publish once more.
             // Compared by post, not by "already published": a photo posted again on purpose must be unticked too.
             let sent = picked.filter { after[$0.digest] != before[$0.digest] }
-            for i in items.indices where sent.contains(where: { $0.id == items[i].id }) { items[i].alreadyPublished = true }
+            for i in items.indices where sent.contains(where: { $0.id == items[i].id }) {
+                items[i].alreadyPublished = true
+                items[i].posted = after[items[i].digest]
+            }
             picks.remove(Set(sent.map(\.id)))
             let out = sent.count - unconfirmed.count
             if out > 0 {

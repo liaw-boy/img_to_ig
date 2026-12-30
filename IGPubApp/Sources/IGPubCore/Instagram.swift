@@ -15,7 +15,7 @@ extension SecretStore {
     public func set(_ account: String, _ value: RefreshedToken) throws { try set(account, value.token) }
 }
 
-/// The answer to the publish request was lost and Instagram could not be asked: the post may be out.
+/// The answer to the publish request was lost and Instagram did not confirm either way: the post may be out.
 struct UnconfirmedPost: Error { let reason: String }
 
 /// Instagram Content Publishing API: container -> (wait) -> publish.
@@ -256,10 +256,7 @@ public struct InstagramClient {
             switch await stateAfterPublish(containerId, waits: refused ? [0] : [0, 2, 5, 10]) {
             case "PUBLISHED": return Ledger.publishedPrefix + containerId
             case "ERROR", "EXPIRED": throw error
-            case "FINISHED" where !refused:
-                let e = error as? IGPubError ?? IGPubError(error.localizedDescription)
-                throw IGPubError(e.message + "（Instagram 顯示還沒有發出；再試之前，請先到 Instagram 看一下）", fix: e.fix, hint: e.hint)
-            default:
+            default:   // FINISHED too: the request may still be on its way through Instagram
                 if refused { throw error }
                 throw UnconfirmedPost(reason: error.localizedDescription)
             }

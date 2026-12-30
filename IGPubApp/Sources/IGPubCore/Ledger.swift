@@ -195,13 +195,24 @@ public final class Ledger: @unchecked Sendable {
         return !unsaved.isEmpty
     }
 
+    /// Empty for a damaged row: it still counts as published.
+    private static func mediaId(_ row: Any?) -> String? {
+        row.map { "\(($0 as? [String: Any])?["media_id"] ?? "")" }
+    }
+
     /// The latest post of each photo; comparing before and after a run shows what went out, re-posts included.
     public func mediaIds(for digests: [String]) -> [String: String] {
         lock.lock(); defer { lock.unlock() }
         let rows = published
         return digests.reduce(into: [:]) { out, d in
-            if let media = (rows[d] as? [String: Any])?["media_id"] { out[d] = "\(media)" }
+            out[d] = Self.mediaId(rows[d])
         }
+    }
+
+    /// Which photos got a (new) post since their post id was last looked at.
+    public func newlyPosted(_ seen: [(digest: String, posted: String?)]) -> [Int] {
+        let now = mediaIds(for: seen.map(\.digest))
+        return seen.indices.filter { now[seen[$0].digest] != nil && now[seen[$0].digest] != seen[$0].posted }
     }
 
     /// Records every photo of one post in a single write, so a carousel is never half recorded.
@@ -210,6 +221,45 @@ public final class Ledger: @unchecked Sendable {
         let at = ISO8601DateFormatter().string(from: Date())
         for d in digests { unsaved[d] = ["media_id": mediaId, "file": name, "at": at] }
         try flush()
+    }
+
+    /// Call right before the publish request. Records the post as unconfirmed first, so a crash, a lost answer or a full
+    /// disk afterwards cannot lead to a second post. Refuses when a photo was recorded by another program since
+    /// `expected` (`mediaIds(for:)` when the run began). Returns the rows it replaced, for `unclaim`. Same in igpub/state.py.
+    func claim(digests: [String], containerId: String, name: String, expected: [String: String]) throws -> [String: Any] {
+        lock.lock(); defer { lock.unlock() }
+        var old: [String: Any] = [:]
+        try withFileLock { target in
+            data = try Self.read(url, legacy: legacy)
+            var next = data, rows = published
+            for d in digests {
+                guard Self.mediaId(rows[d]) == expected[d] else {
+                    throw IGPubError("這張照片剛剛已由另一個程式發佈，或正在發佈；已停止，沒有重複發出")
+                }
+                old[d] = rows[d]
+            }
+            let at = ISO8601DateFormatter().string(from: Date())
+            for d in digests { rows[d] = ["media_id": Self.unconfirmedPrefix + containerId, "file": name, "at": at] }
+            next["published"] = rows
+            try write(next, to: target)
+            data = next
+        }
+        return old
+    }
+
+    /// Instagram said no: puts the rows from before `claim` back, except where another program recorded something since.
+    func unclaim(digests: [String], containerId: String, old: [String: Any]) throws {
+        lock.lock(); defer { lock.unlock() }
+        try withFileLock { target in
+            var next = try Self.read(url, legacy: legacy)
+            var rows = next["published"] as? [String: Any] ?? [:]
+            for d in digests where Self.mediaId(rows[d]) == Self.unconfirmedPrefix + containerId {
+                rows[d] = old[d]
+            }
+            next["published"] = rows
+            try write(next, to: target)
+            data = next
+        }
     }
 
     /// Writes the unsaved rows on top of what is on disk now. Call with `lock` held.
