@@ -91,7 +91,8 @@ The app has a setup wizard that explains and checks each part. You enter all key
 
 - Photos start uploading to your own storage when you go to step 2. They are deleted after publishing or when you untick them. Leftovers are cleared the next time you upload.
 - Photos are sent unchanged by default. Instagram's limit is 8 MB; you can turn on automatic shrinking in Settings.
-- Published photos are remembered by a hash of the file, so the same photo is not ticked again.
+- Published photos are remembered by a hash of the file, so the same photo is not ticked again. Publishing stops when that list cannot be read or written.
+- A photo is noted as unconfirmed just before it is sent, so a crash or a lost connection does not lead to a second post. If the app cannot find out whether the post went out, it stops: **look in Instagram first**, and tick the photo again only if the post is not there.
 
 ## Using the command line
 
@@ -104,6 +105,8 @@ python3.12 -m igpub publish ~/Pictures/out --dry-run        # list what would be
 python3.12 -m igpub publish ~/Pictures/out                  # publish the JPEGs not published yet
 python3.12 -m igpub publish 1.jpg 2.jpg 3.jpg --carousel --caption "Several photos"
 ```
+
+If the connection drops while publishing and the result cannot be confirmed, the photo counts as published and the run stops. Look in Instagram first; if the post is not there, publish that one file again with `--again`. That option skips the check of the published list, so do not use it on a whole folder.
 
 Keys come from environment variables or the macOS Keychain, never from the settings file:
 
@@ -142,14 +145,14 @@ An update is installed only if it is newer, comes from GitHub, matches its SHA-2
 ## Updates and going back
 
 - **Update**: the app checks at most once a day and installs a new version when you press update. For the command line, use `git pull`.
-- **What changed**: see the notes of each version on [Releases](https://github.com/liaw-boy/img_to_ig/releases).
+- **What changed**: see [CHANGELOG.md](CHANGELOG.md) (in Traditional Chinese) and the notes of each version on [Releases](https://github.com/liaw-boy/img_to_ig/releases).
 - **Go back**: the built-in update only moves forward. Quit the app, download the older version from Releases and replace the app in Applications. Versions from 0.2.1 have a dmg; 0.1.0 and 0.2.0 only have a zip, which you unzip first. To stay there, turn off automatic checks in Settings. For the command line, use a tag, for example `git checkout v0.2.1`.
 - **Before changing versions**: copy `~/.img_to_ig/published.json` so you can restore the list of published photos.
 
 ## Known limits
 
 - Publishing from start to finish with a real account has not been confirmed.
-- If 0.2.2 cannot read its list of published photos because the file is damaged, it starts an empty list, so a photo could be published twice. The source code now stops instead; that comes with the next version.
+- If 0.2.2 or older cannot read its list of published photos because the file is damaged, it starts an empty list, so a photo could be published twice. From 0.2.3 on, publishing stops and the app says so.
 - `@mentions` in captions were once refused by Instagram when publishing a multi-photo post. The cause is not known yet.
 - The app is signed with a self-made certificate. If it is ever lost or replaced, everyone has to install by hand once.
 - The preview is an estimate. What Instagram shows is what counts.
