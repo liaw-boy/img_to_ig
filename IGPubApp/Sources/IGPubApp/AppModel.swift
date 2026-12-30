@@ -6,10 +6,10 @@ import IGPubCore
 struct PhotoItem: Identifiable {
     let id = UUID()
     let url: URL
-    let digest: String
+    var digest: String
     var caption: String
     var alreadyPublished: Bool
-    let thumbnail: NSImage?
+    var thumbnail: NSImage?
     var bytes: Int = 0
     var captionFile: String?   // name of the sibling .txt the caption came from
     var options = ItemOptions()          // alt text and tagged people
@@ -75,7 +75,9 @@ enum ItemProgress: Equatable {
     case ready      // carousel child uploaded and processed, waiting for the others
     case done
     case failed
+    case unconfirmed   // the answer was lost: it may be out
     case notPublished
+    var stopped: Bool { self == .failed || self == .unconfirmed }
 }
 
 struct ProgressRow: Identifiable {
@@ -396,11 +398,25 @@ final class AppModel: ObservableObject {
         if progressFinished { clearProgress() }   // photos dropped onto a finished run start the next one
         let (ok, bad) = Files.collect(urls, maxBytes: max(cfg.maxBytes, AppConfig.maxSourceBytes))
         skipped = bad.map { "\($0.0.lastPathComponent)：\($0.1)" }
-        for u in ok where !items.contains(where: { $0.url == u }) {
+        for u in ok {
             guard let digest = try? Files.sha256(u) else { continue }
-            let cap = (try? Files.caption(for: u, explicit: nil, defaultCaption: cfg.defaultCaption)) ?? ""
             let done = ledger.has(digest)
             let size = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            switch Files.addAction(url: u, digest: digest, listed: items.map { ($0.url, $0.digest) }) {
+            case .alreadyListed: continue
+            case .sameContent(let i):
+                skipped.append("\(u.lastPathComponent)：和已加入的 \(items[i].url.lastPathComponent) 是同一張照片")
+                continue
+            case .changed(let i):      // exported again under the same name: take the new photo, keep what was typed
+                items[i].digest = digest
+                items[i].thumbnail = Self.thumbnail(u)
+                items[i].bytes = size
+                items[i].alreadyPublished = done
+                if done { picks.remove([items[i].id]) } else { picks.add([items[i].id]) }
+                continue
+            case .add: break
+            }
+            let cap = Files.captionText(for: u, defaultCaption: cfg.defaultCaption)
             let txt = u.deletingPathExtension().appendingPathExtension("txt")
             let fromFile = !cap.isEmpty && FileManager.default.fileExists(atPath: txt.path) ? txt.lastPathComponent : nil
             let item = PhotoItem(url: u, digest: digest, caption: cap,
@@ -538,9 +554,11 @@ final class AppModel: ObservableObject {
         cont.finish()
         log = await consumer.value
         if let failure {
+            let after = ledger.mediaIds(for: picked.map(\.digest))
+            let unconfirmed = Set(after.filter { $0.value != before[$0.key] && $0.value.hasPrefix(Ledger.unconfirmedPrefix) }.keys)
             for i in progress.indices {
                 switch progress[i].state {
-                case .running, .ready: progress[i].state = .failed
+                case .running, .ready: progress[i].state = unconfirmed.contains(picked[i].digest) ? .unconfirmed : .failed
                 case .pending: progress[i].state = .notPublished
                 default: break
                 }
@@ -548,12 +566,12 @@ final class AppModel: ObservableObject {
             setError(failure)
             // Singles: photos that already went out must not be posted again by pressing Publish once more.
             // Compared by post, not by "already published": a photo posted again on purpose must be unticked too.
-            let after = ledger.mediaIds(for: picked.map(\.digest))
             let sent = picked.filter { after[$0.digest] != before[$0.digest] }
             for i in items.indices where sent.contains(where: { $0.id == items[i].id }) { items[i].alreadyPublished = true }
             picks.remove(Set(sent.map(\.id)))
-            if !sent.isEmpty {
-                errorText = (errorText ?? "") + "\n已有 \(sent.count) 張成功發佈，已自動取消勾選，再按發佈不會重複發這幾張。"
+            let out = sent.count - unconfirmed.count
+            if out > 0 {
+                errorText = (errorText ?? "") + "\n已有 \(out) 張成功發佈，已自動取消勾選，再按發佈不會重複發這幾張。"
             }
         } else {
             for i in progress.indices { progress[i].state = .done }

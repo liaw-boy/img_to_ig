@@ -365,7 +365,7 @@ private struct PrivacyTab: View {
                     Spacer(minLength: Theme.Space.m)
                     Text(e.at.map { Self.dateFormat.string(from: $0) } ?? "日期未知").font(Theme.Font.caption)
                         .foregroundStyle(Theme.ink3)
-                    Text(e.mediaId).font(Theme.Font.mono).foregroundStyle(Theme.ink2).textSelection(.enabled)
+                    Text(e.label).font(Theme.Font.mono).foregroundStyle(Theme.ink2).textSelection(.enabled)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, Theme.Space.l)

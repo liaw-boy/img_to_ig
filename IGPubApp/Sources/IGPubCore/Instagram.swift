@@ -15,6 +15,9 @@ extension SecretStore {
     public func set(_ account: String, _ value: RefreshedToken) throws { try set(account, value.token) }
 }
 
+/// The answer to the publish request was lost and Instagram could not be asked: the post may be out.
+struct UnconfirmedPost: Error { let reason: String }
+
 /// Instagram Content Publishing API: container -> (wait) -> publish.
 public struct InstagramClient {
     public let config: AppConfig
@@ -52,6 +55,18 @@ public struct InstagramClient {
     }
 
     private func call(_ method: String, _ path: String, _ params: [(String, String)] = []) async throws -> [String: Any] {
+        let (status, payload) = try await send(method, path, params)
+        return try checked(status, payload)
+    }
+
+    private func checked(_ status: Int, _ payload: [String: Any]) throws -> [String: Any] {
+        if status >= 400 || payload["error"] != nil {
+            throw Self.apiError(payload["error"] as? [String: Any] ?? [:], status: status, token: token)
+        }
+        return payload
+    }
+
+    private func send(_ method: String, _ path: String, _ params: [(String, String)]) async throws -> (Int, [String: Any]) {
         try config.checkAPITransport()
         let body = Self.formEncode(params + [("access_token", token)])
         var status = 0
@@ -83,10 +98,7 @@ public struct InstagramClient {
             }
             throw IGPubError(redact("連線失敗：\(error.localizedDescription)", token))
         }
-        if status >= 400 || payload["error"] != nil {
-            throw Self.apiError(payload["error"] as? [String: Any] ?? [:], status: status, token: token)
-        }
-        return payload
+        return (status, payload)
     }
 
     private static func int(_ v: Any?) -> Int? { (v as? NSNumber)?.intValue ?? (v as? String).flatMap { Int($0) } }
@@ -229,8 +241,40 @@ public struct InstagramClient {
         throw IGPubError("容器在時限內沒有就緒")
     }
 
+    /// Returns the media id, or "published:<container>" when only the container says the post is out.
+    /// A lost or garbled answer is not a failure: the post may be out, so the container is asked before saying so.
+    /// Throws `UnconfirmedPost` when nobody can tell. Same rules in igpub/instagram.py.
     public func publish(_ containerId: String) async throws -> String {
-        try id(await call("POST", "\(config.userId)/media_publish", [("creation_id", containerId)]))
+        var refused = false
+        do {
+            let (status, payload) = try await send("POST", "\(config.userId)/media_publish", [("creation_id", containerId)])
+            if status < 500, let code = Self.int((payload["error"] as? [String: Any])?["code"]) {
+                refused = ![1, 2, -1].contains(code)   // those are Instagram's own trouble: they say nothing about the post
+            }
+            return try id(checked(status, payload))
+        } catch {
+            switch await stateAfterPublish(containerId, waits: refused ? [0] : [0, 2, 5, 10]) {
+            case "PUBLISHED": return Ledger.publishedPrefix + containerId
+            case "ERROR", "EXPIRED": throw error
+            case "FINISHED" where !refused:
+                let e = error as? IGPubError ?? IGPubError(error.localizedDescription)
+                throw IGPubError(e.message + "（Instagram 顯示還沒有發出；再試之前，請先到 Instagram 看一下）", fix: e.fix, hint: e.hint)
+            default:
+                if refused { throw error }
+                throw UnconfirmedPost(reason: error.localizedDescription)
+            }
+        }
+    }
+
+    /// The last answer about the container; nil when it could not be asked.
+    private func stateAfterPublish(_ containerId: String, waits: [TimeInterval]) async -> String? {
+        var state: String?
+        for wait in waits {
+            if wait > 0 { await sleep(wait) }
+            state = (try? await call("GET", containerId, [("fields", "status_code")]))?["status_code"] as? String
+            if let state, ["PUBLISHED", "ERROR", "EXPIRED"].contains(state) { return state }
+        }
+        return state
     }
 
     /// Instagram Login long-lived token refresh (not verified against a real account yet).

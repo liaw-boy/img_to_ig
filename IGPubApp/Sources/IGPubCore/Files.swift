@@ -54,21 +54,33 @@ public enum Files {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// An explicit caption wins, then <name>.txt next to the photo, then the default.
-    public static func caption(for url: URL, explicit: String?, defaultCaption: String) throws -> String {
+    /// What adding a photo to the list should do.
+    public enum AddAction: Equatable { case add, alreadyListed, changed(Int), sameContent(Int) }
+
+    public static func addAction(url: URL, digest: String, listed: [(url: URL, digest: String)]) -> AddAction {
+        if let i = listed.firstIndex(where: { $0.digest == digest }) {
+            return listed.contains { $0.url == url && $0.digest == digest } ? .alreadyListed : .sameContent(i)
+        }
+        return listed.firstIndex { $0.url == url }.map { .changed($0) } ?? .add
+    }
+
+    /// <name>.txt next to the photo, else the default. Too long text is kept, so that it is seen and shortened.
+    public static func captionText(for url: URL, defaultCaption: String) -> String {
         var text = defaultCaption
-        if let explicit {
-            text = explicit
-        } else {
-            let side = url.deletingPathExtension().appendingPathExtension("txt")
-            if let a = try? FileManager.default.attributesOfItem(atPath: side.path),
-               a[.type] as? FileAttributeType == .typeRegular,
-               (a[.size] as? NSNumber)?.intValue ?? Int.max <= 20_000,
-               let data = try? Data(contentsOf: side) {
+        let side = url.deletingPathExtension().appendingPathExtension("txt")
+        if let a = try? FileManager.default.attributesOfItem(atPath: side.path),
+           a[.type] as? FileAttributeType == .typeRegular, let file = try? FileHandle(forReadingFrom: side) {
+            defer { try? file.close() }
+            if let data = try? file.read(upToCount: 200_000) ?? Data() {   // a bigger file is over the limit anyway
                 text = String(decoding: data, as: UTF8.self)
             }
         }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// An explicit caption wins, then <name>.txt next to the photo, then the default.
+    public static func caption(for url: URL, explicit: String?, defaultCaption: String) throws -> String {
+        let text = explicit?.trimmingCharacters(in: .whitespacesAndNewlines) ?? captionText(for: url, defaultCaption: defaultCaption)
         if text.count > AppConfig.maxCaption {
             throw IGPubError("\(url.lastPathComponent) 的文案超過 \(AppConfig.maxCaption) 字")
         }

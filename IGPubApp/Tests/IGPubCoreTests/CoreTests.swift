@@ -1472,3 +1472,148 @@ final class PickOrderTests: XCTestCase {
         XCTAssertTrue(p.isEmpty)
     }
 }
+
+/// The answer to `media_publish` gets lost: the post may be out, so it must never look like a plain failure.
+final class LostPublishAnswerTests: XCTestCase {
+    /// Uploads and containers work; `publish` answers (or throws) for `media_publish`, `status` for what the container says next.
+    final class Net: HTTPClient, @unchecked Sendable {
+        private let lock = NSLock()
+        private var containers = 0, sent = 0
+        let publish: @Sendable (Int) throws -> (Int, String)
+        let status: @Sendable () throws -> (Int, String)
+        var publishCalls: Int { lock.withLock { sent } }
+        init(publish: @escaping @Sendable (Int) throws -> (Int, String), status: @escaping @Sendable () throws -> (Int, String)) {
+            self.publish = publish
+            self.status = status
+        }
+        func send(_ method: String, _ url: URL, body: Data?, headers: [String: String]) async throws -> (status: Int, body: Data) {
+            if method == "PUT" || method == "DELETE" { return (200, Data()) }
+            let u = url.absoluteString
+            var r = (200, #"{"status_code":"FINISHED"}"#)
+            if u.hasSuffix("/media_publish") {
+                r = try publish(lock.withLock { sent += 1; return sent })
+            } else if u.hasSuffix("/media") {
+                r = (200, #"{"id":"\#(lock.withLock { containers += 1; return 500 + containers })"}"#)
+            } else if publishCalls > 0 {
+                r = try status()
+            }
+            return (r.0, Data(r.1.utf8))
+        }
+    }
+
+    private static let timeout: @Sendable (Int) throws -> (Int, String) = { _ in throw URLError(.timedOut) }
+    private static func says(_ s: String) -> @Sendable () throws -> (Int, String) { { (200, #"{"status_code":"\#(s)"}"#) } }
+
+    private func setUp(_ net: Net) -> (Publisher, Ledger) {
+        let ledger = Ledger(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json"))
+        return (Publisher(ig: InstagramClient(config: cfg(), token: "tok-123456", http: net, sleep: { _ in }),
+                          storage: TempStorage(config: cfg(), accessKey: "AK", secretKey: "SK", http: net), ledger: ledger), ledger)
+    }
+
+    private func items() throws -> [PublishItem] {
+        try [(1, "a.jpg"), (2, "b.jpg")].map { n, name in
+            let f = try tempJPEG(name, bytes: [0xFF, 0xD8, 0xFF, 0xE0, UInt8(n)])
+            return PublishItem(url: f, digest: try Files.sha256(f), caption: "")
+        }
+    }
+
+    func testPostThatWentOutIsRecordedAndTheRunGoesOn() async throws {
+        let answers: [@Sendable (Int) throws -> (Int, String)] = [
+            Self.timeout, { _ in (503, "<html>") }, { _ in (500, #"{"error":{"code":2,"message":"x"}}"#) },
+            { _ in (200, "{}") }, { _ in (400, #"{"error":{"code":9007,"message":"x"}}"#) },
+        ]
+        for (i, answer) in answers.enumerated() {
+            let net = Net(publish: answer, status: Self.says("PUBLISHED"))
+            let (p, ledger) = setUp(net)
+            let list = try items()
+            do {
+                let ids = try await p.publishSingles(list, log: { _ in })
+                XCTAssertEqual(ids.count, 2, "case \(i)")
+            } catch { XCTFail("case \(i): \(error.localizedDescription)") }
+            XCTAssertTrue(list.allSatisfy { ledger.has($0.digest) }, "case \(i)")
+            XCTAssertEqual(net.publishCalls, 2, "case \(i)")
+        }
+    }
+
+    func testUnknownOutcomeIsRecordedAndStopsTheRun() async throws {
+        let net = Net(publish: Self.timeout, status: { throw URLError(.notConnectedToInternet) })
+        let (p, ledger) = setUp(net)
+        let list = try items()
+        do { _ = try await p.publishSingles(list, log: { _ in }); XCTFail("must stop") } catch {
+            XCTAssertTrue(error.localizedDescription.contains("無法確認"), error.localizedDescription)
+            XCTAssertFalse(error.localizedDescription.contains("tok-123456"))
+        }
+        XCTAssertTrue(ledger.has(list[0].digest))
+        XCTAssertFalse(ledger.has(list[1].digest))
+        XCTAssertEqual(net.publishCalls, 1)
+        XCTAssertTrue(PostRecord.group(ledger.entries()).first?.label.contains("未確認") == true)
+    }
+
+    func testClearRefusalOrStillUnpublishedIsNotRecorded() async throws {
+        let refused = Net(publish: { _ in (400, #"{"error":{"code":9,"message":"limit"}}"#) }, status: { throw URLError(.timedOut) })
+        let waiting = Net(publish: Self.timeout, status: Self.says("FINISHED"))
+        for net in [refused, waiting] {
+            let (p, ledger) = setUp(net)
+            let list = try items()
+            do { _ = try await p.publishSingles(list, log: { _ in }); XCTFail("must fail") } catch {
+                XCTAssertTrue(error.localizedDescription.contains("失敗"), error.localizedDescription)
+            }
+            XCTAssertFalse(ledger.has(list[0].digest))
+            XCTAssertEqual(net.publishCalls, 1)
+        }
+    }
+
+    func testCarouselWithLostAnswer() async throws {
+        let list = try items()
+        let (out, outLedger) = setUp(Net(publish: Self.timeout, status: Self.says("PUBLISHED")))
+        do { _ = try await out.publishCarousel(list, caption: "", log: { _ in }) } catch { XCTFail(error.localizedDescription) }
+        XCTAssertTrue(list.allSatisfy { outLedger.has($0.digest) })
+
+        let (unknown, ledger) = setUp(Net(publish: Self.timeout, status: { throw URLError(.timedOut) }))
+        do { _ = try await unknown.publishCarousel(list, caption: "", log: { _ in }); XCTFail("must stop") } catch {
+            XCTAssertTrue(error.localizedDescription.contains("無法確認"), error.localizedDescription)
+        }
+        XCTAssertTrue(list.allSatisfy { ledger.has($0.digest) })
+        XCTAssertEqual(PostRecord.group(ledger.entries()).count, 1)
+    }
+
+    func testRepostOnPurposeWithUnknownOutcomeChangesTheRecord() async throws {
+        let (p, ledger) = setUp(Net(publish: Self.timeout, status: { throw URLError(.timedOut) }))
+        let item = try items()[0]
+        try ledger.add(digests: [item.digest], mediaId: "900", name: "a.jpg")
+        _ = try? await p.publishSingles([item], log: { _ in })
+        XCTAssertNotEqual(ledger.mediaIds(for: [item.digest])[item.digest], "900")   // how the app knows what to untick
+    }
+
+    func testSamePhotoTwiceInOneRunIsStoppedBeforeAnythingGoesOut() async throws {
+        let net = Net(publish: { n in (200, #"{"id":"\#(900 + n)"}"#) }, status: Self.says("FINISHED"))
+        let (p, _) = setUp(net)
+        let a = try tempJPEG("a.jpg"), copy = try tempJPEG("copy.jpg")
+        let list = try [a, copy].map { PublishItem(url: $0, digest: try Files.sha256($0), caption: "") }
+        do { _ = try await p.publishSingles(list, log: { _ in }); XCTFail("must refuse") } catch {}
+        do { _ = try await p.publishCarousel(list, caption: "", log: { _ in }); XCTFail("must refuse") } catch {}
+        XCTAssertEqual(net.publishCalls, 0)
+    }
+}
+
+final class AddPhotoTests: XCTestCase {
+    func testAddAction() {
+        let a = URL(fileURLWithPath: "/x/a.jpg"), b = URL(fileURLWithPath: "/x/b.jpg")
+        let listed = [(url: a, digest: "1")]
+        XCTAssertEqual(Files.addAction(url: b, digest: "2", listed: listed), .add)
+        XCTAssertEqual(Files.addAction(url: a, digest: "1", listed: listed), .alreadyListed)
+        XCTAssertEqual(Files.addAction(url: a, digest: "2", listed: listed), .changed(0))       // exported again in place
+        XCTAssertEqual(Files.addAction(url: b, digest: "1", listed: listed), .sameContent(0))   // a copy under another name
+        XCTAssertEqual(Files.addAction(url: a, digest: "2", listed: listed + [(url: b, digest: "2")]), .sameContent(1))
+    }
+
+    func testTooLongCaptionFileIsKeptSoItBlocksPublishing() throws {
+        let p = try tempJPEG()
+        let side = p.deletingPathExtension().appendingPathExtension("txt")
+        for n in [2201, 30_000] {
+            try String(repeating: "a", count: n).write(to: side, atomically: true, encoding: .utf8)
+            XCTAssertGreaterThan(Files.captionText(for: p, defaultCaption: "dflt").count, AppConfig.maxCaption, "\(n)")
+            XCTAssertThrowsError(try Files.caption(for: p, explicit: nil, defaultCaption: "dflt"), "\(n)")
+        }
+    }
+}

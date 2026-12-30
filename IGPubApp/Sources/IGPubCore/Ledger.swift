@@ -25,6 +25,12 @@ public struct PostRecord: Identifiable, Equatable {
     /// again later moves its row to the newer post.
     public let isCarousel: Bool
     public var id: String { mediaId }
+    /// The media id, or what is known about a post Instagram gave no id for.
+    public var label: String {
+        if mediaId.hasPrefix(Ledger.unconfirmedPrefix) { return "未確認是否發出" }
+        if mediaId.hasPrefix(Ledger.publishedPrefix) { return "已發佈，沒有編號" }
+        return mediaId
+    }
 
     /// Newest post first.
     public static func group(_ entries: [LedgerEntry]) -> [PostRecord] {
@@ -40,6 +46,10 @@ public struct PostRecord: Identifiable, Equatable {
 /// Ledger of what has been published, by file hash. Same file and format as the Python CLI
 /// (~/.img_to_ig/published.json) so both tools skip what the other already posted.
 public final class Ledger: @unchecked Sendable {
+    /// Stand-ins for the media id, followed by the container id. Same text in igpub.
+    public static let unconfirmedPrefix = "unconfirmed:"   // the post may or may not be out
+    public static let publishedPrefix = "published:"       // it is out, but the answer with its id was lost
+
     public static var defaultURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".img_to_ig/published.json")
     }

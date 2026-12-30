@@ -617,7 +617,7 @@ private struct ProgressPanel: View {
     var body: some View {
         let rows = model.progress
         let done = rows.filter { $0.state == .done }.count
-        let failed = rows.contains { $0.state == .failed }
+        let failed = rows.contains(where: \.state.stopped)
         let current = rows.first { if case .running = $0.state { return true }; return false }
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             HStack(alignment: .firstTextBaseline) {
@@ -637,7 +637,7 @@ private struct ProgressPanel: View {
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: Theme.Space.s)
                         Text(stateText(r.state)).font(Theme.Font.callout).lineLimit(1).fixedSize()
-                            .foregroundStyle(r.state == .failed ? Theme.danger : Theme.ink3)
+                            .foregroundStyle(r.state.stopped ? Theme.danger : Theme.ink3)
                     }
                     .frame(height: Theme.controlHeightSmall)
                 }
@@ -666,7 +666,7 @@ private struct ProgressPanel: View {
     private func kind(_ s: ItemProgress) -> StatusKind {
         switch s {
         case .done: return .published
-        case .failed: return .failed
+        case .failed, .unconfirmed: return .failed
         case .running: return .running
         case .ready: return .ok
         case .pending, .notPublished: return .idle
@@ -679,7 +679,7 @@ private struct ProgressPanel: View {
     }
 
     @ViewBuilder private func chip(_ st: PublishStage, at: PublishStage?) -> some View {
-        if model.progressFinished && !model.progress.contains(where: { $0.state == .failed }) {
+        if model.progressFinished && !model.progress.contains(where: \.state.stopped) {
             Chip(text: st.label, fill: Theme.successSoft, color: Theme.success)
         } else if let at, st < at {
             Chip(text: st.label, fill: Theme.successSoft, color: Theme.success)
@@ -711,6 +711,7 @@ private struct ProgressPanel: View {
         case .ready: return "已就緒"
         case .done: return "已發佈"
         case .failed: return "失敗"
+        case .unconfirmed: return "無法確認"
         case .notPublished: return "未發佈"
         }
     }
