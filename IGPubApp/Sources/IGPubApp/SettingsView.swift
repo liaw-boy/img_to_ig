@@ -418,7 +418,7 @@ private struct PrivacyTab: View {
                     .igCallout()
             }
             Spacer(minLength: Theme.Space.m)
-            Button("移除所有資料…") { confirmRemove = true }.buttonStyle(.igDanger)
+            Button("移除所有資料…") { confirmRemove = true }.buttonStyle(.igDanger).disabled(model.busy)
         }
         .card(padding: Theme.cardPaddingCompact, fill: Theme.dangerSoft, border: Theme.danger.opacity(0.35))
 

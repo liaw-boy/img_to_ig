@@ -710,6 +710,7 @@ final class AppModel: ObservableObject {
     /// Deletes Keychain items, config.json and app preferences (and optionally the shared ledger), then returns to
     /// the wizard. Returns an error message if something could not be removed.
     func removeAllData(clearLedger: Bool) -> String? {
+        guard !busy else { return "正在發佈，請等發佈完成再移除" }
         Task { await dropStaging() }          // best effort: delete the temporary copies while the keys are still in memory
         var problems: [String] = []
         var stillThere: [String] = []
