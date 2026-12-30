@@ -262,11 +262,24 @@ class CliTest(unittest.TestCase):
     def test_unrecorded_post_says_it_went_out(self):
         fake = FakeHttp([(200, b""), (200, {"id": "C1"}), (200, {"status_code": "FINISHED"}), (200, {"id": "M1"}),
                          (204, b"")])
-        err = io.StringIO()
-        with mock.patch.object(cli, "http", fake), mock.patch.object(Ledger, "_write", side_effect=OSError), \
+        err, write, writes = io.StringIO(), Ledger._write, []
+
+        def fails_once_the_post_is_out(ledger, target):
+            writes.append(1)
+            if len(writes) > 1:
+                raise OSError
+            write(ledger, target)
+        with mock.patch.object(cli, "http", fake), mock.patch.object(Ledger, "_write", fails_once_the_post_is_out), \
                 contextlib.redirect_stderr(err):
             self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
         self.assertIn("WAS published (media id M1)", err.getvalue())
+        self.assertTrue(Ledger(self.state).has(files.sha256(self.photo)))   # the next run still skips it
+
+    def test_nothing_goes_out_when_it_cannot_be_recorded_first(self):
+        with mock.patch.object(Ledger, "_write", side_effect=OSError):
+            code, _, fake = self.publish_with(*self.READY, (204, b""))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.sent(fake), 0)
 
     def test_failed_ledger_move_stops_publishing(self):
         old = self.photo.parent / "old.json"
@@ -335,13 +348,91 @@ class CliTest(unittest.TestCase):
             self.publish_with(*self.READY, KeyboardInterrupt(), (204, b""))
         self.assertTrue(Ledger(self.state).has(files.sha256(self.photo)))
 
-    def test_refused_or_still_unpublished_is_not_recorded(self):
-        finished = (200, {"status_code": "FINISHED"})
-        for answers in ([(400, {"error": {"code": 9, "message": "limit"}}), TimeoutError()],
-                        [TimeoutError(), finished, finished, finished, finished]):
+    @staticmethod
+    def sent(fake):
+        return sum(c[1].endswith("/media_publish") for c in fake.calls)
+
+    def test_refused_post_leaves_the_record_as_it_was(self):
+        digest = files.sha256(self.photo)
+        refused = [(400, {"error": {"code": 9, "message": "limit"}}), TimeoutError()]
+        failed = [TimeoutError(), (200, {"status_code": "ERROR"})]
+        for answers in (refused, failed):
             code, _, _ = self.publish_with(*self.READY, *answers, (204, b""))
             self.assertEqual(code, 1)
-            self.assertFalse(self.state.exists())
+            self.assertFalse(Ledger(self.state).has(digest))
+        Ledger(self.state).add([digest], "900", "a.jpg")
+        self.publish_with(*self.READY, *refused, (204, b""), args=("--again",))
+        self.assertIn('"900"', self.state.read_text())
+
+    def test_not_out_yet_or_unreadable_refusal_counts_as_unknown(self):
+        finished = (200, {"status_code": "FINISHED"})
+        for answers in ([TimeoutError()] + [finished] * 4,
+                        [(400, {"error": {"code": None}})] + [TimeoutError()] * 4):
+            with self.subTest(answers=answers):
+                self.state.unlink(missing_ok=True)
+                code, err, _ = self.publish_with(*self.READY, *answers, (204, b""))
+                self.assertEqual(code, 1)
+                self.assertIn("could not be confirmed", err)
+                self.assertIn("publish only a.jpg again with --again", err)
+                self.assertTrue(Ledger(self.state).has(files.sha256(self.photo)))
+
+    def test_recorded_before_the_request_so_a_crash_cannot_post_twice(self):
+        digest, seen = files.sha256(self.photo), []
+
+        class Spy(FakeHttp):
+            def __call__(spy, method, url, *a, **k):
+                if url.endswith("/media_publish"):
+                    seen.append(Ledger(self.state).has(digest))
+                return super().__call__(method, url, *a, **k)
+        with mock.patch.object(cli, "http", Spy([*self.READY, (200, {"id": "M1"}), (204, b"")])):
+            self.assertEqual(self.run_cli("publish", str(self.photo)), 0)
+        self.assertEqual(seen, [True])
+        self.assertIn('"M1"', self.state.read_text())
+
+    def test_photo_published_by_the_app_meanwhile_is_not_sent(self):
+        digest = files.sha256(self.photo)
+
+        class App(FakeHttp):
+            def __call__(app, method, url, *a, **k):
+                if method == "PUT":
+                    Ledger(self.state).add([digest], "777", "a.jpg")
+                return super().__call__(method, url, *a, **k)
+        for args in ((), ("--again",)):
+            self.state.unlink(missing_ok=True)
+            fake = App([*self.READY, (204, b"")])
+            with mock.patch.object(cli, "http", fake):
+                self.assertEqual(self.run_cli("publish", str(self.photo), *args), 1)
+            self.assertEqual(self.sent(fake), 0)
+            self.assertIn('"777"', self.state.read_text())
+
+    def test_photo_changed_during_the_run_is_not_sent(self):
+        other = self.dir / "b.jpg"
+        other.write_bytes(JPEG + b"1")
+
+        class Export(FakeHttp):
+            def __call__(spy, method, url, *a, **k):
+                if url.endswith("/media_publish"):
+                    other.write_bytes(JPEG + b"2")
+                return super().__call__(method, url, *a, **k)
+        fake, err = Export([*self.READY, (200, {"id": "M1"}), (204, b"")]), io.StringIO()
+        with mock.patch.object(cli, "http", fake), contextlib.redirect_stderr(err):
+            self.assertEqual(self.run_cli("publish", str(self.dir)), 1)
+        self.assertEqual(sum(c[0] == "PUT" for c in fake.calls), 1)
+        self.assertIn("b.jpg changed", err.getvalue())
+
+    def test_error_text_has_no_signed_url(self):
+        answer = (400, {"error": {"code": 9004, "message": "cannot fetch https://acc.example.com/x?X-Amz-Signature=abc now"}})
+        _, err, _ = self.publish_with((200, b""), answer, (204, b""))
+        self.assertIn("cannot fetch", err)
+        self.assertNotIn("X-Amz", err)
+
+    def test_caption_file_formats(self):
+        side = self.photo.with_suffix(".txt")
+        side.write_bytes("\ufeffone\r\ntwo".encode())
+        self.assertEqual(files.caption_for(self.photo, None, ""), "one\ntwo")
+        side.write_bytes("caption".encode("utf-16"))      # would go out as garbage
+        code, err, fake = self.publish_with()
+        self.assertEqual((code, fake.calls), (2, []), err)
 
     def test_same_photo_twice_is_published_once(self):
         copy = self.dir / "copy.jpg"

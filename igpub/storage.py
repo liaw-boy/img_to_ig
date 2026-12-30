@@ -1,5 +1,6 @@
 """Temporary public URL for a photo: upload to an S3-compatible bucket, hand Instagram a short-lived signed GET
 URL, delete the object afterwards."""
+import hashlib
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -27,11 +28,17 @@ class TempStorage:
     def new_key(self) -> str:
         return f"{self.cfg.prefix}{uuid.uuid4().hex}.jpg"       # random: the file name is not exposed
 
-    def upload(self, path: Path) -> "tuple[str, str]":
-        """Returns (key, signed GET url)."""
+    def upload(self, path: Path, digest: str) -> "tuple[str, str]":
+        """Returns (key, signed GET url). Sends exactly the bytes that were hashed: the record is kept by that hash."""
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            raise StorageError(f"cannot read {path.name} ({type(e).__name__})") from None
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise StorageError(f"{path.name} changed after this run started; run it again")
         key = self.new_key()
         try:
-            status, _ = self.http("PUT", self._url("PUT", key), data=path.read_bytes(),
+            status, _ = self.http("PUT", self._url("PUT", key), data=data,
                                   headers={"Content-Type": "image/jpeg"})
         except Exception as e:                                   # only the type: the text may hold the signed URL
             raise StorageError(f"upload of {path.name} failed ({type(e).__name__})") from None

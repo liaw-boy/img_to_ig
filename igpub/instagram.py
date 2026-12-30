@@ -1,5 +1,6 @@
 """Instagram Content Publishing API: container -> (wait) -> publish."""
 import json
+import re
 import time
 from typing import Callable
 from urllib.parse import urlencode
@@ -14,7 +15,7 @@ class InstagramError(Exception):
 
 
 class UnconfirmedPost(InstagramError):
-    """The answer to the publish request was lost and Instagram could not be asked: the post may be out."""
+    """The answer to the publish request was lost and Instagram did not confirm either way: the post may be out."""
 
 
 TRANSIENT_CODES = ("1", "2", "-1")   # Instagram had a problem of its own: says nothing about whether the post is out
@@ -51,7 +52,8 @@ class Client:
     def _checked(self, status: int, payload: dict) -> dict:
         if status >= 400 or "error" in payload:
             err = payload["error"] if isinstance(payload.get("error"), dict) else {}
-            msg = redact(str(err.get("message", "request rejected")), self.token)
+            # Meta sometimes echoes the image URL, and ours is a signed URL.
+            msg = redact(re.sub(r"https?://[^\s\"')]+", "<url>", str(err.get("message", "request rejected"))), self.token)
             raise InstagramError(f"Instagram error {err.get('code', status)}: {msg}")
         return payload
 
@@ -107,7 +109,8 @@ class Client:
         try:
             status, payload = self._send("POST", f"{self.cfg.ig_user_id}/media_publish", {"creation_id": container_id})
             err = payload.get("error")
-            refused = status < 500 and isinstance(err, dict) and "code" in err and str(err["code"]) not in TRANSIENT_CODES
+            code = str(err.get("code")) if isinstance(err, dict) else ""
+            refused = status < 500 and code.lstrip("-").isdigit() and code not in TRANSIENT_CODES
             return self._id(self._checked(status, payload))
         except InstagramError as e:
             state = self._state_after_publish(container_id, (0,) if refused else (0, 2, 5, 10))
@@ -115,9 +118,7 @@ class Client:
                 return f"published:{container_id}"
             if refused or state in ("ERROR", "EXPIRED"):
                 raise
-            if state == "FINISHED":
-                raise InstagramError(f"{e} (Instagram says it is not published; look at your profile before trying again)") from None
-            raise UnconfirmedPost(str(e)) from None
+            raise UnconfirmedPost(str(e)) from None   # FINISHED too: the request may still be on its way through Instagram
 
     def _state_after_publish(self, container_id: str, waits: "tuple[int, ...]") -> "str | None":
         """The last answer about the container; None when it could not be asked."""

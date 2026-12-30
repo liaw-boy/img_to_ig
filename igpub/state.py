@@ -50,6 +50,40 @@ class Ledger:
         except OSError as e:
             raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
 
+    def media_ids(self, digests: list[str]) -> dict:
+        return {d: self.data["published"][d].get("media_id") for d in digests if d in self.data["published"]}
+
+    def claim(self, digests: list[str], container: str, name: str, expected: dict) -> dict:
+        """Call right before the publish request: records the post as unconfirmed, so a crash or a lost answer cannot
+        lead to a second post. Refuses when another program recorded a photo since `expected` (media_ids when the run
+        began). Returns the rows it replaced, for unclaim. Same in Ledger.swift."""
+        row = {"media_id": f"unconfirmed:{container}", "file": name,
+               "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        try:
+            with self._locked() as target:
+                self.data = Ledger(self.path).data
+                if self.media_ids(digests) != expected:
+                    raise LedgerError(f"{name}: another program has just published it, or is doing so; nothing was sent")
+                rows = self.data["published"]
+                old = {d: rows[d] for d in digests if d in rows}
+                rows.update({d: row for d in digests})
+                self._write(target)
+                return old
+        except OSError as e:
+            raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
+
+    def unclaim(self, digests: list[str], old: dict) -> None:
+        """Instagram said no: puts the rows from before claim back."""
+        try:
+            with self._locked() as target:
+                self.data = Ledger(self.path).data
+                for d in digests:
+                    self.data["published"].pop(d, None)
+                self.data["published"].update(old)
+                self._write(target)
+        except OSError as e:
+            raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
+
     def check_writable(self) -> None:
         """Call before publishing: a post that cannot be recorded would be posted again next time."""
         try:

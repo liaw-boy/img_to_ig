@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import os
 import shutil
 import sys
@@ -86,21 +87,22 @@ def _plan(args, cfg: Config, ledger: Ledger):
     return todo
 
 
-def _publish(ig: Client, ledger: Ledger, container: str, digests: list[str], name: str) -> str:
+def _publish(ig: Client, ledger: Ledger, container: str, digests: list[str], name: str, before: dict) -> str:
+    old = ledger.claim(digests, container, name, {d: before[d] for d in digests if d in before})
     try:
         media = ig.publish(container)
-    except (UnconfirmedPost, KeyboardInterrupt) as e:
-        # It may be out. Recorded, so the next run cannot post it twice.
-        note = f"{name}: publishing could not be confirmed. Look at your Instagram profile"
-        try:
-            ledger.add(digests, f"unconfirmed:{container}", name)
-        except LedgerError as err:
-            raise LedgerError(f"{note} before publishing it again; it could not be recorded either. {err}") from e
-        note += "; if it is not there, publish it again with --again"
+    except (UnconfirmedPost, KeyboardInterrupt) as e:   # it may be out: the claim stays
+        what = "the same photos" if len(digests) > 1 else f"only {name}"
+        note = (f"{name}: publishing could not be confirmed. Look at your Instagram profile; "
+                f"if it is not there, publish {what} again with --again")
         if isinstance(e, KeyboardInterrupt):
             print(f"error: {note}", file=sys.stderr)
             raise
         raise InstagramError(f"{note}. ({e})") from None
+    except InstagramError:
+        with contextlib.suppress(LedgerError):   # it stays unconfirmed then, which is the safe side
+            ledger.unclaim(digests, old)
+        raise
     try:
         ledger.add(digests, media, name)
     except LedgerError as e:
@@ -115,6 +117,7 @@ def cmd_publish(args, cfg: Config) -> int:
             raise LedgerError(f"could not move the old publish ledger {LEGACY_STATE} to {DEFAULT_STATE}")
     ledger = Ledger(DEFAULT_STATE)
     todo = _plan(args, cfg, ledger)
+    before = ledger.media_ids([d for _, d in todo])
     if args.carousel:
         if not 2 <= len(todo) <= 10:
             print(f"a carousel needs 2 to 10 photos, got {len(todo)}", file=sys.stderr)
@@ -143,23 +146,23 @@ def cmd_publish(args, cfg: Config) -> int:
     try:
         if args.carousel:
             children = []
-            for p, _ in todo:
-                key, url = store.upload(p)
+            for p, digest in todo:
+                key, url = store.upload(p, digest)
                 keys.append(key)
                 cid = ig.create_container(url, carousel_item=True)
                 ig.wait_finished(cid)
                 children.append(cid)
             parent = ig.create_carousel(children, captions[0])
             ig.wait_finished(parent)
-            media = _publish(ig, ledger, parent, [d for _, d in todo], "carousel")
+            media = _publish(ig, ledger, parent, [d for _, d in todo], "carousel", before)
             print(f"published carousel of {len(todo)}: media id {media}")
         else:
             for (p, digest), caption in zip(todo, captions):
-                key, url = store.upload(p)
+                key, url = store.upload(p, digest)
                 keys.append(key)
                 cid = ig.create_container(url, caption)
                 ig.wait_finished(cid)
-                media = _publish(ig, ledger, cid, [digest], p.name)
+                media = _publish(ig, ledger, cid, [digest], p.name, before)
                 print(f"published {p.name}: media id {media}")
                 store.delete(key)
                 keys.remove(key)
