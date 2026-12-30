@@ -81,9 +81,11 @@ def _plan(args, cfg: Config, ledger: Ledger):
             continue
         seen.add(digest)
         if ledger.has(digest) and not args.again:
-            if str(ledger.media_ids([digest])[digest]).startswith("unconfirmed:"):
+            row = ledger.data["published"][digest]
+            if isinstance(row, dict) and str(row.get("media_id")).startswith("unconfirmed:"):
+                what = "the same photos" if row.get("file") == "carousel" else f"only {p.name}"
                 print(f"skip  {p.name}: an earlier run could not be confirmed. Look at your Instagram profile; "
-                      f"if it is not there, publish only {p.name} again with --again")
+                      f"if it is not there, publish {what} again with --again")
             else:
                 print(f"skip  {p.name}: already published")
             continue

@@ -442,6 +442,11 @@ class CliTest(unittest.TestCase):
             self.publish_with()
         self.assertIn("could not be confirmed", out.getvalue())
         self.assertNotIn("already published", out.getvalue())
+        self.assertIn("publish only a.jpg again", out.getvalue())
+        Ledger(self.state).add([files.sha256(self.photo)], "unconfirmed:C1", "carousel")
+        with contextlib.redirect_stdout(out):
+            self.publish_with()
+        self.assertIn("publish the same photos again", out.getvalue())
 
     def test_damaged_row_does_not_crash(self):
         self.state.write_text(json.dumps({"published": {files.sha256(self.photo): "x"}}))
