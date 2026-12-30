@@ -51,7 +51,8 @@ class Ledger:
             raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
 
     def media_ids(self, digests: list[str]) -> dict:
-        return {d: self.data["published"][d].get("media_id") for d in digests if d in self.data["published"]}
+        rows = self.data["published"]
+        return {d: rows[d].get("media_id") if isinstance(rows[d], dict) else None for d in digests if d in rows}
 
     def claim(self, digests: list[str], container: str, name: str, expected: dict) -> dict:
         """Call right before the publish request: records the post as unconfirmed, so a crash or a lost answer cannot
@@ -72,14 +73,16 @@ class Ledger:
         except OSError as e:
             raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e
 
-    def unclaim(self, digests: list[str], old: dict) -> None:
-        """Instagram said no: puts the rows from before claim back."""
+    def unclaim(self, digests: list[str], container: str, old: dict) -> None:
+        """Instagram said no: puts the rows from before claim back, except where another program recorded something since."""
         try:
             with self._locked() as target:
                 self.data = Ledger(self.path).data
-                for d in digests:
-                    self.data["published"].pop(d, None)
-                self.data["published"].update(old)
+                rows = self.data["published"]
+                for d in [d for d, m in self.media_ids(digests).items() if m == f"unconfirmed:{container}"]:
+                    del rows[d]
+                    if d in old:
+                        rows[d] = old[d]
                 self._write(target)
         except OSError as e:
             raise LedgerError(f"cannot write the publish ledger {self.path}: {type(e).__name__}") from e

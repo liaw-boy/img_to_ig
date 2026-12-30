@@ -405,6 +405,49 @@ class CliTest(unittest.TestCase):
             self.assertEqual(self.sent(fake), 0)
             self.assertIn('"777"', self.state.read_text())
 
+    def test_refusal_keeps_what_another_program_recorded_since(self):
+        digest = files.sha256(self.photo)
+
+        class App(FakeHttp):
+            def __call__(app, method, url, *a, **k):
+                if url.endswith("/media_publish"):
+                    Ledger(self.state).add([digest], "777", "a.jpg")
+                return super().__call__(method, url, *a, **k)
+        with mock.patch.object(cli, "http", App([*self.READY, (400, {"error": {"code": 9}}), TimeoutError(), (204, b"")])):
+            self.assertEqual(self.run_cli("publish", str(self.photo)), 1)
+        self.assertIn('"777"', self.state.read_text())
+
+    def test_carousel_is_claimed_and_given_back_whole(self):
+        other = self.dir / "b.jpg"
+        other.write_bytes(JPEG + b"1")
+        digests, seen = [files.sha256(self.photo), files.sha256(other)], []
+        Ledger(self.state).add(digests[1:], "900", "b.jpg")
+
+        class Spy(FakeHttp):
+            def __call__(spy, method, url, *a, **k):
+                if url.endswith("/media_publish"):
+                    seen.append(Ledger(self.state).media_ids(digests))
+                return super().__call__(method, url, *a, **k)
+        fake = Spy([*self.READY, *self.READY, (200, {"id": "C3"}), (200, {"status_code": "FINISHED"}),
+                    (400, {"error": {"code": 9}}), TimeoutError(), (204, b""), (204, b"")])
+        with mock.patch.object(cli, "http", fake):
+            self.assertEqual(self.run_cli("publish", str(self.dir), "--carousel", "--again"), 1)
+        self.assertEqual(seen, [dict.fromkeys(digests, "unconfirmed:C3")])
+        self.assertEqual(Ledger(self.state).media_ids(digests), {digests[1]: "900"})
+
+    def test_unconfirmed_photo_is_not_called_published(self):
+        Ledger(self.state).add([files.sha256(self.photo)], "unconfirmed:C1", "a.jpg")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.publish_with()
+        self.assertIn("could not be confirmed", out.getvalue())
+        self.assertNotIn("already published", out.getvalue())
+
+    def test_damaged_row_does_not_crash(self):
+        self.state.write_text(json.dumps({"published": {files.sha256(self.photo): "x"}}))
+        self.assertEqual(self.publish_with()[0], 0)
+        self.assertEqual(self.publish_with(*self.READY, (200, {"id": "M1"}), (204, b""), args=("--again",))[0], 0)
+
     def test_photo_changed_during_the_run_is_not_sent(self):
         other = self.dir / "b.jpg"
         other.write_bytes(JPEG + b"1")

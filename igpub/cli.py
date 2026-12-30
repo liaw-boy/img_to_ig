@@ -81,7 +81,11 @@ def _plan(args, cfg: Config, ledger: Ledger):
             continue
         seen.add(digest)
         if ledger.has(digest) and not args.again:
-            print(f"skip  {p.name}: already published")
+            if str(ledger.media_ids([digest])[digest]).startswith("unconfirmed:"):
+                print(f"skip  {p.name}: an earlier run could not be confirmed. Look at your Instagram profile; "
+                      f"if it is not there, publish only {p.name} again with --again")
+            else:
+                print(f"skip  {p.name}: already published")
             continue
         todo.append((p, digest))
     return todo
@@ -101,7 +105,7 @@ def _publish(ig: Client, ledger: Ledger, container: str, digests: list[str], nam
         raise InstagramError(f"{note}. ({e})") from None
     except InstagramError:
         with contextlib.suppress(LedgerError):   # it stays unconfirmed then, which is the safe side
-            ledger.unclaim(digests, old)
+            ledger.unclaim(digests, container, old)
         raise
     try:
         ledger.add(digests, media, name)
