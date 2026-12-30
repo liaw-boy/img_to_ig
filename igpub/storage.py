@@ -30,8 +30,11 @@ class TempStorage:
     def upload(self, path: Path) -> "tuple[str, str]":
         """Returns (key, signed GET url)."""
         key = self.new_key()
-        status, _ = self.http("PUT", self._url("PUT", key), data=path.read_bytes(),
-                              headers={"Content-Type": "image/jpeg"})
+        try:
+            status, _ = self.http("PUT", self._url("PUT", key), data=path.read_bytes(),
+                                  headers={"Content-Type": "image/jpeg"})
+        except Exception as e:                                   # only the type: the text may hold the signed URL
+            raise StorageError(f"upload of {path.name} failed ({type(e).__name__})") from None
         if status not in (200, 201, 204):
             raise StorageError(f"upload failed (HTTP {status})")
         return key, self._url("GET", key)

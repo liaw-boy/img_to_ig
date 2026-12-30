@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __version__, files, secrets
 from .config import Config, ConfigError, load
-from .instagram import Client, InstagramError
+from .instagram import Client, InstagramError, UnconfirmedPost
 from .net import http
 from .state import Ledger, LedgerError, is_dangling
 from .storage import StorageError, TempStorage
@@ -72,9 +72,13 @@ def _plan(args, cfg: Config, ledger: Ledger):
     ok, bad = files.collect(paths, cfg.max_bytes)
     for p, why in bad:
         print(f"skip  {p.name}: {why}")
-    todo = []
+    todo, seen = [], set()
     for p in ok:
         digest = files.sha256(p)
+        if digest in seen:
+            print(f"skip  {p.name}: same photo as another one in this run")
+            continue
+        seen.add(digest)
         if ledger.has(digest) and not args.again:
             print(f"skip  {p.name}: already published")
             continue
@@ -82,11 +86,26 @@ def _plan(args, cfg: Config, ledger: Ledger):
     return todo
 
 
-def _record(ledger: Ledger, digests: list[str], media: str, name: str) -> None:
+def _publish(ig: Client, ledger: Ledger, container: str, digests: list[str], name: str) -> str:
+    try:
+        media = ig.publish(container)
+    except (UnconfirmedPost, KeyboardInterrupt) as e:
+        # It may be out. Recorded, so the next run cannot post it twice.
+        note = f"{name}: publishing could not be confirmed. Look at your Instagram profile"
+        try:
+            ledger.add(digests, f"unconfirmed:{container}", name)
+        except LedgerError as err:
+            raise LedgerError(f"{note} before publishing it again; it could not be recorded either. {err}") from e
+        note += "; if it is not there, publish it again with --again"
+        if isinstance(e, KeyboardInterrupt):
+            print(f"error: {note}", file=sys.stderr)
+            raise
+        raise InstagramError(f"{note}. ({e})") from None
     try:
         ledger.add(digests, media, name)
     except LedgerError as e:
         raise LedgerError(f"{name} WAS published (media id {media}) but not recorded; do not publish it again. {e}") from e
+    return media
 
 
 def cmd_publish(args, cfg: Config) -> int:
@@ -132,8 +151,7 @@ def cmd_publish(args, cfg: Config) -> int:
                 children.append(cid)
             parent = ig.create_carousel(children, captions[0])
             ig.wait_finished(parent)
-            media = ig.publish(parent)
-            _record(ledger, [d for _, d in todo], media, "carousel")
+            media = _publish(ig, ledger, parent, [d for _, d in todo], "carousel")
             print(f"published carousel of {len(todo)}: media id {media}")
         else:
             for (p, digest), caption in zip(todo, captions):
@@ -141,8 +159,7 @@ def cmd_publish(args, cfg: Config) -> int:
                 keys.append(key)
                 cid = ig.create_container(url, caption)
                 ig.wait_finished(cid)
-                media = ig.publish(cid)
-                _record(ledger, [digest], media, p.name)
+                media = _publish(ig, ledger, cid, [digest], p.name)
                 print(f"published {p.name}: media id {media}")
                 store.delete(key)
                 keys.remove(key)

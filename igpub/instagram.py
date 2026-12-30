@@ -13,6 +13,13 @@ class InstagramError(Exception):
     pass
 
 
+class UnconfirmedPost(InstagramError):
+    """The answer to the publish request was lost and Instagram could not be asked: the post may be out."""
+
+
+TRANSIENT_CODES = ("1", "2", "-1")   # Instagram had a problem of its own: says nothing about whether the post is out
+
+
 class Client:
     def __init__(self, cfg: Config, token: str, http: Http, sleep: Callable[[float], None] = time.sleep):
         self.cfg, self.token, self.http, self.sleep = cfg, token, http, sleep
@@ -21,7 +28,7 @@ class Client:
         v = f"{self.cfg.api_version}/" if self.cfg.api_version else ""
         return f"https://{self.cfg.api_host}/{v}{path}"
 
-    def _call(self, method: str, path: str, params: dict | None = None) -> dict:
+    def _send(self, method: str, path: str, params: dict | None = None) -> "tuple[int, dict]":
         params = dict(params or {})
         params["access_token"] = self.token
         body = urlencode(params)
@@ -33,15 +40,30 @@ class Client:
                 status, raw = self.http(method, self._url(path), data=body.encode(),
                                         headers={"Content-Type": "application/x-www-form-urlencoded"})
             payload = json.loads(raw.decode("utf-8", "replace") or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError("not an object")
         except ValueError:
             raise InstagramError(f"unexpected response from Instagram (HTTP {status})") from None
         except Exception as e:
             raise InstagramError(redact(f"request failed: {e}", self.token)) from None
+        return status, payload
+
+    def _checked(self, status: int, payload: dict) -> dict:
         if status >= 400 or "error" in payload:
-            err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            err = payload["error"] if isinstance(payload.get("error"), dict) else {}
             msg = redact(str(err.get("message", "request rejected")), self.token)
             raise InstagramError(f"Instagram error {err.get('code', status)}: {msg}")
         return payload
+
+    def _call(self, method: str, path: str, params: dict | None = None) -> dict:
+        return self._checked(*self._send(method, path, params))
+
+    @staticmethod
+    def _id(payload: dict) -> str:
+        value = payload.get("id")
+        if not isinstance(value, (str, int)) or not str(value).isalnum():
+            raise InstagramError("Instagram answered without a valid id")
+        return str(value)
 
     def account(self) -> dict:
         return self._call("GET", self.cfg.ig_user_id, {"fields": "username"})
@@ -56,13 +78,13 @@ class Client:
             params["is_carousel_item"] = "true"
         elif caption:
             params["caption"] = caption
-        return str(self._call("POST", f"{self.cfg.ig_user_id}/media", params)["id"])
+        return self._id(self._call("POST", f"{self.cfg.ig_user_id}/media", params))
 
     def create_carousel(self, children: list[str], caption: str = "") -> str:
         params = {"media_type": "CAROUSEL", "children": ",".join(children)}
         if caption:
             params["caption"] = caption
-        return str(self._call("POST", f"{self.cfg.ig_user_id}/media", params)["id"])
+        return self._id(self._call("POST", f"{self.cfg.ig_user_id}/media", params))
 
     def wait_finished(self, container_id: str) -> None:
         """Polls the container (the docs suggest once a minute, at most five minutes)."""
@@ -77,5 +99,36 @@ class Client:
         raise InstagramError("container was not ready in time")
 
     def publish(self, container_id: str) -> str:
-        return str(self._call("POST", f"{self.cfg.ig_user_id}/media_publish",
-                              {"creation_id": container_id})["id"])
+        """Returns the media id, or "published:<container>" when only the container says the post is out.
+
+        A lost or garbled answer is not a failure: the post may be out, so the container is asked before saying so.
+        """
+        refused = False
+        try:
+            status, payload = self._send("POST", f"{self.cfg.ig_user_id}/media_publish", {"creation_id": container_id})
+            err = payload.get("error")
+            refused = status < 500 and isinstance(err, dict) and "code" in err and str(err["code"]) not in TRANSIENT_CODES
+            return self._id(self._checked(status, payload))
+        except InstagramError as e:
+            state = self._state_after_publish(container_id, (0,) if refused else (0, 2, 5, 10))
+            if state == "PUBLISHED":
+                return f"published:{container_id}"
+            if refused or state in ("ERROR", "EXPIRED"):
+                raise
+            if state == "FINISHED":
+                raise InstagramError(f"{e} (Instagram says it is not published; look at your profile before trying again)") from None
+            raise UnconfirmedPost(str(e)) from None
+
+    def _state_after_publish(self, container_id: str, waits: "tuple[int, ...]") -> "str | None":
+        """The last answer about the container; None when it could not be asked."""
+        state = None
+        for wait in waits:
+            if wait:
+                self.sleep(wait)
+            try:
+                state = self._call("GET", container_id, {"fields": "status_code"}).get("status_code")
+            except InstagramError:
+                state = None
+            if state in ("PUBLISHED", "ERROR", "EXPIRED"):
+                break
+        return state

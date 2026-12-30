@@ -160,7 +160,10 @@ class FakeHttp:
 
     def __call__(self, method, url, data=None, headers=None, timeout=60):
         self.calls.append((method, url, data))
-        status, payload = self.answers.pop(0)
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        status, payload = answer
         return status, payload if isinstance(payload, bytes) else json.dumps(payload).encode()
 
 
@@ -221,6 +224,9 @@ class CliTest(unittest.TestCase):
         self.state_patch = mock.patch.object(cli, "DEFAULT_STATE", self.state)
         self.state_patch.start()
         self.addCleanup(self.state_patch.stop)
+        legacy = mock.patch.object(cli, "LEGACY_STATE", self.dir / "legacy" / "p.json")   # never the real one: it is moved
+        legacy.start()
+        self.addCleanup(legacy.stop)
 
     def run_cli(self, *argv):
         return cli.main(["--config", str(self.conf), *argv])
@@ -292,6 +298,71 @@ class CliTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"IGPUB_ACCESS_TOKEN": ""}), \
                 mock.patch("igpub.secrets._keychain", return_value=None):
             self.assertEqual(self.run_cli("check"), 1)
+
+    def publish_with(self, *answers, args=(), photos=None):
+        fake, err = FakeHttp(answers), io.StringIO()
+        with mock.patch.object(cli, "http", fake), mock.patch.object(Client.__init__, "__defaults__", (lambda s: None,)), \
+                contextlib.redirect_stderr(err):
+            code = self.run_cli("publish", *map(str, photos or [self.photo]), *args)
+        return code, err.getvalue(), fake
+
+    READY = [(200, b""), (200, {"id": "C1"}), (200, {"status_code": "FINISHED"})]
+
+    def test_lost_answer_but_published_is_recorded(self):
+        lost = [TimeoutError("timed out"), (503, b"<html>"), (500, {"error": {"code": 2, "message": "x"}}),
+                (200, {}), (200, {"id": None}), (200, []), (400, {"error": {"code": 9007, "message": "x"}})]
+        for answer in lost:
+            with self.subTest(answer=answer):
+                self.state.unlink(missing_ok=True)
+                code, err, _ = self.publish_with(*self.READY, answer, (200, {"status_code": "PUBLISHED"}), (204, b""))
+                self.assertEqual(code, 0, err)
+                self.assertTrue(Ledger(self.state).has(files.sha256(self.photo)))
+
+    def test_unknown_outcome_is_recorded_and_stops(self):
+        other = self.dir / "b.jpg"
+        other.write_bytes(JPEG + b"1")
+        code, err, fake = self.publish_with(*self.READY, *[TimeoutError("TOKEN123456")] * 5, (204, b""), photos=[self.dir])
+        self.assertEqual(code, 1)
+        self.assertIn("could not be confirmed", err)
+        self.assertNotIn("TOKEN123456", err)
+        self.assertEqual(sum(c[1].endswith("/media_publish") for c in fake.calls), 1)
+        ledger = Ledger(self.state)
+        self.assertTrue(ledger.has(files.sha256(self.photo)))
+        self.assertFalse(ledger.has(files.sha256(other)))
+
+    def test_interrupt_while_publishing_is_recorded(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.publish_with(*self.READY, KeyboardInterrupt(), (204, b""))
+        self.assertTrue(Ledger(self.state).has(files.sha256(self.photo)))
+
+    def test_refused_or_still_unpublished_is_not_recorded(self):
+        finished = (200, {"status_code": "FINISHED"})
+        for answers in ([(400, {"error": {"code": 9, "message": "limit"}}), TimeoutError()],
+                        [TimeoutError(), finished, finished, finished, finished]):
+            code, _, _ = self.publish_with(*self.READY, *answers, (204, b""))
+            self.assertEqual(code, 1)
+            self.assertFalse(self.state.exists())
+
+    def test_same_photo_twice_is_published_once(self):
+        copy = self.dir / "copy.jpg"
+        copy.write_bytes(JPEG)
+        for args in ((), ("--again",)):
+            code, err, fake = self.publish_with(*self.READY, (200, {"id": "M1"}), (204, b""),
+                                                photos=[self.photo, self.photo, copy], args=args)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(sum(c[1].endswith("/media_publish") for c in fake.calls), 1)
+
+    def test_network_and_format_errors_are_reported_cleanly(self):
+        for answers in ([OSError("unreachable")], [(200, b""), (200, []), (204, b"")], [(200, b""), (200, {}), (204, b"")]):
+            with self.subTest(answers=answers):
+                code, err, _ = self.publish_with(*answers)
+                self.assertEqual(code, 1)
+                self.assertTrue(err.startswith("error: "), err)
+
+    def test_too_long_caption_file_stops_instead_of_being_ignored(self):
+        self.photo.with_suffix(".txt").write_text("a" * 30_000)
+        code, err, fake = self.publish_with()
+        self.assertEqual((code, fake.calls), (2, []), err)
 
     def test_carousel_needs_two_photos(self):
         self.assertEqual(self.run_cli("publish", str(self.photo), "--carousel", "--dry-run"), 2)

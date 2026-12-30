@@ -56,8 +56,9 @@ def caption_for(path: Path, explicit: str | None, default: str) -> str:
     else:
         side = path.with_suffix(".txt")
         text = default
-        if side.is_file() and not side.is_symlink() and side.stat().st_size <= 20_000:
-            text = side.read_text(encoding="utf-8", errors="replace")
+        if side.is_file() and not side.is_symlink():
+            with open(side, "rb") as f:
+                text = f.read(200_000).decode("utf-8", "replace")   # a bigger file is over the limit below anyway
     text = text.strip()
     if len(text) > MAX_CAPTION:
         raise ValueError(f"caption of {path.name} is longer than {MAX_CAPTION} characters")
