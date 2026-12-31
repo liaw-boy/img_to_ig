@@ -26,6 +26,32 @@ def _sync(fd: int) -> None:
         os.fsync(fd)
 
 
+def write_synced(target: Path, content: bytes) -> bool:
+    """Replaces the file so that a power cut leaves either the old or the new one, and raises if it could not.
+    False: the file is in place, but this disk could not confirm its new name. Same in Ledger.swift."""
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".ledger-")   # O_EXCL, mode 0600
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+            f.flush()
+            _sync(f.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    # The record is in place by now, so a disk that cannot sync folders must not make this look like a failure.
+    try:
+        folder = os.open(target.parent, os.O_RDONLY)
+        try:
+            _sync(folder)
+        finally:
+            os.close(folder)
+    except OSError:
+        return False
+    return True
+
+
 class Ledger:
     def __init__(self, path: Path):
         self.path = path
@@ -129,24 +155,4 @@ class Ledger:
             os.close(fd)   # also releases the lock
 
     def _write(self, target: Path) -> None:
-        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".ledger-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
-                json.dump(self.data, f, ensure_ascii=False, indent=1)
-                f.flush()
-                _sync(f.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, target)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        # The record is in place by now, so a disk that cannot sync folders must not make this look like a failure.
-        with contextlib.suppress(OSError):
-            folder = os.open(target.parent, os.O_RDONLY)
-            try:
-                _sync(folder)
-            finally:
-                os.close(folder)
+        write_synced(target, json.dumps(self.data, ensure_ascii=False, indent=1).encode("utf-8", errors="replace"))

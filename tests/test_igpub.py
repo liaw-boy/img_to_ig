@@ -562,6 +562,38 @@ class LegacyMigrationTest(unittest.TestCase):
             self.assertFalse(old.exists())
             self.assertEqual(new.stat().st_mode & 0o777, 0o600)
 
+    def test_old_file_goes_only_after_the_new_one_and_its_folder_are_synced(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, new, seen = Path(d) / "old.json", Path(d) / "new" / "p.json", []
+            old.write_text('{"published": {"abc": {}}}')
+
+            def sync(fd):
+                seen.append(("folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file", new.exists(), old.exists()))
+            with mock.patch("igpub.state._sync", sync):
+                cli.migrate_legacy_state(old, new)
+            self.assertEqual(seen, [("file", False, True), ("folder", True, True)])
+            self.assertFalse(old.exists())
+
+    def test_old_file_stays_when_the_new_one_cannot_be_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, new = Path(d) / "old.json", Path(d) / "new" / "p.json"
+            old.write_text('{"published": {"abc": {}}}')
+            with mock.patch("igpub.state._sync", side_effect=OSError("disk")):
+                cli.migrate_legacy_state(old, new)
+            self.assertTrue(Ledger(old).has("abc"))
+            self.assertEqual(list(new.parent.iterdir()), [])
+
+    def test_old_file_stays_when_the_folder_cannot_be_synced(self):
+        def sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("not supported")
+        with tempfile.TemporaryDirectory() as d, mock.patch("igpub.state._sync", sync):
+            old, new = Path(d) / "old.json", Path(d) / "new" / "p.json"
+            old.write_text('{"published": {"abc": {}}}')
+            cli.migrate_legacy_state(old, new)
+            self.assertTrue(Ledger(new).has("abc"))
+            self.assertTrue(Ledger(old).has("abc"))
+
     def test_state_keeps_existing_new_file(self):
         with tempfile.TemporaryDirectory() as d:
             old, new = Path(d) / "old.json", Path(d) / "new.json"

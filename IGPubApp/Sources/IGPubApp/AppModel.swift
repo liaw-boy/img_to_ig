@@ -411,7 +411,9 @@ final class AppModel: ObservableObject {
             let posted = ledger.mediaIds(for: [digest])[digest], done = posted != nil
             let size = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             switch Files.addAction(url: u, digest: digest, listed: items.map { ($0.url, $0.digest) }) {
-            case .alreadyListed: continue
+            case .alreadyListed:
+                if let i = items.firstIndex(where: { $0.url == u }) { retryCaptionFile(i) }
+                continue
             case .sameContent(let i):
                 skipped.append("\(u.lastPathComponent)：和已加入的 \(items[i].url.lastPathComponent) 是同一張照片")
                 continue
@@ -426,6 +428,7 @@ final class AppModel: ObservableObject {
                 items[i].alreadyPublished = now.published
                 items[i].posted = posted ?? items[i].posted
                 if !now.picked { picks.remove([items[i].id]) }
+                retryCaptionFile(i)
                 continue
             case .add: break
             }
@@ -442,6 +445,23 @@ final class AppModel: ObservableObject {
             items.append(item)
             if !done { picks.add([item.id]) }
         }
+    }
+
+    /// A photo added again after its unreadable .txt was repaired: takes the text, unless the caption was changed by hand.
+    private func retryCaptionFile(_ i: Int) {
+        guard !busy, let txt = items[i].unreadCaptionFile else { return }
+        let found = Files.captionFile(for: items[i].url)
+        if found == .unreadable { return }
+        items[i].unreadCaptionFile = nil
+        guard case .text(let t) = found, items[i].caption == Self.trimmed(config?.defaultCaption) else { return }
+        items[i].caption = t
+        items[i].captionFile = t.isEmpty ? nil : txt
+    }
+
+    /// Photos going out with a caption that is not the one in their .txt, because it could not be read.
+    /// A carousel never uses the .txt files.
+    var unreadCaptionPhotos: [String] {
+        mode == .carousel ? [] : chosen.filter { $0.unreadCaptionFile != nil }.map(\.url.lastPathComponent)
     }
 
     nonisolated static func thumbnail(_ url: URL, maxPixel: Int = 240) -> NSImage? {

@@ -58,23 +58,18 @@ public final class Ledger: @unchecked Sendable {
     }
 
     /// One-time move of the ledger from the old location. Does nothing if the new file exists
-    /// or the old one is missing; the old file is removed only after the copy succeeded.
-    public static func migrateLegacy(from old: URL, to new: URL) {
+    /// or the old one is missing; the old file is removed only once the new one is safely on disk.
+    static func migrateLegacy(from old: URL, to new: URL, sync: (Int32) throws -> Void = Ledger.syncToDisk) {
         let fm = FileManager.default
         guard !fm.fileExists(atPath: new.path), fm.fileExists(atPath: old.path),
               (try? fm.attributesOfItem(atPath: old.path)[.type] as? FileAttributeType) == .typeRegular else { return }
         let dir = new.deletingLastPathComponent()
-        let tmp = dir.appendingPathComponent(".ledger-\(UUID().uuidString)")
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-            try fm.copyItem(at: old, to: tmp)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
-            try fm.moveItem(at: tmp, to: new)   // fails if new appeared meanwhile; never overwrites
-            try fm.removeItem(at: old)
-        } catch {
-            try? fm.removeItem(at: tmp)
-        }
+            // moveItem fails if new appeared meanwhile; never overwrites
+            if try writeSynced(Data(contentsOf: old), to: new, sync: sync, place: fm.moveItem) { try fm.removeItem(at: old) }
+        } catch {}   // the old file is still there: `read` stops publishing while the new one is missing
     }
 
     private let url: URL
@@ -296,24 +291,34 @@ public final class Ledger: @unchecked Sendable {
 
     private func write(_ content: [String: Any], to target: URL) throws {
         let raw = try JSONSerialization.data(withJSONObject: content, options: [.prettyPrinted, .sortedKeys])
-        // Not Data's .atomic: it does not promise that the file, or its new name, survives a power cut.
+        _ = try Self.writeSynced(raw, to: target, sync: sync) {
+            guard rename($0.path, $1.path) == 0 else { throw Self.posixError() }
+        }
+    }
+
+    /// Not Data's .atomic: it does not promise that the file, or its new name, survives a power cut. Throws if the file
+    /// could not be put in place. False: it is in place, but this disk could not confirm its new name. Same in igpub/state.py.
+    private static func writeSynced(_ raw: Data, to target: URL, sync: (Int32) throws -> Void,
+                                    place: (URL, URL) throws -> Void) throws -> Bool {
         let folder = target.deletingLastPathComponent()
         let tmp = folder.appendingPathComponent(".ledger-\(UUID().uuidString)")
         let fd = open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw Self.posixError() }
+        guard fd >= 0 else { throw posixError() }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
             try file.write(contentsOf: raw)
             try sync(fd)
             try file.close()
-            guard rename(tmp.path, target.path) == 0 else { throw Self.posixError() }
+            try place(tmp, target)
         } catch {
             unlink(tmp.path)
             throw error
         }
         // The record is in place by now, so a disk that cannot sync folders must not make this look like a failure.
         let dir = open(folder.path, O_RDONLY | O_CLOEXEC)
-        if dir >= 0 { try? sync(dir); close(dir) }
+        guard dir >= 0 else { return false }
+        defer { close(dir) }
+        do { try sync(dir); return true } catch { return false }
     }
 
     /// fsync alone may leave the data in the drive's own cache; not every disk supports F_FULLFSYNC. Same in igpub/state.py.

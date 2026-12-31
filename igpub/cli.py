@@ -1,16 +1,14 @@
 import argparse
 import contextlib
 import os
-import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 from . import __version__, files, secrets
 from .config import Config, ConfigError, load
 from .instagram import Client, InstagramError, UnconfirmedPost
 from .net import http
-from .state import Ledger, LedgerError, is_dangling
+from .state import Ledger, LedgerError, is_dangling, write_synced
 from .storage import StorageError, TempStorage
 
 DEFAULT_CONFIG = Path(os.environ.get("IGPUB_CONFIG", "config.toml"))
@@ -19,29 +17,14 @@ DEFAULT_STATE = Path(os.environ.get("IGPUB_STATE", "~/.img_to_ig/published.json"
 
 
 def migrate_legacy_state(old: Path, new: Path) -> None:
-    """One-time move from the old ledger location: atomic copy (temp file + rename), then remove the old file."""
+    """One-time move from the old ledger location; the old file goes only once the new one is safely on disk."""
     if new.exists() or new.is_symlink() or not old.is_file() or old.is_symlink():
         return
-    tmp = None
-    try:
+    with contextlib.suppress(OSError):
         new.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(new.parent, 0o700)
-        fd, tmp = tempfile.mkstemp(dir=new.parent, prefix=".ledger-")   # O_EXCL, mode 0600
-        with os.fdopen(fd, "wb") as f, open(old, "rb") as src:
-            shutil.copyfileobj(src, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, new)
-        tmp = None
-        old.unlink()
-    except OSError:
-        pass
-    finally:
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        if write_synced(new, old.read_bytes()):
+            old.unlink()
 
 
 def _client(cfg: Config) -> Client:

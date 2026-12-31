@@ -518,6 +518,11 @@ private struct SendContent: View {
         if publishing { ProgressPanel() }
         if let e = model.errorText { ErrorBanner(text: e, error: model.lastError) }
         let picked = model.chosen
+        let unread = model.unreadCaptionPhotos
+        if !publishing && !unread.isEmpty {
+            Text("有 \(unread.count) 張照片的同名 .txt 讀不到，沒有帶入它的內容：\(unread.joined(separator: "、"))。請確認文案，要修改請按「返回編輯內容」。")
+                .font(Theme.Font.caption).foregroundStyle(Theme.warn)
+        }
         if !publishing && !picked.isEmpty {
             // The post(s) and the profile grid side by side; stacked only when the window is too narrow for both.
             ViewThatFits(in: .horizontal) {

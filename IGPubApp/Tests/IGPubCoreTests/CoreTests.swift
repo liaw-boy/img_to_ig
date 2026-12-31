@@ -1763,6 +1763,46 @@ final class LedgerDurabilityTests: XCTestCase {
     }
 }
 
+final class LedgerMoveTests: XCTestCase {
+    private let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var old: URL { dir.appendingPathComponent("old.json") }
+    private var new: URL { dir.appendingPathComponent("new/p.json") }
+
+    override func setUpWithError() throws {
+        try Ledger(url: old).add(digests: ["a"], mediaId: "1", name: "a.jpg")
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
+
+    private func isFolder(_ fd: Int32) -> Bool {
+        var s = stat()
+        return fstat(fd, &s) == 0 && s.st_mode & S_IFMT == S_IFDIR
+    }
+
+    func testOldFileGoesOnlyAfterTheNewOneAndItsFolderAreSynced() {
+        var seen: [String] = []
+        let fm = FileManager.default
+        Ledger.migrateLegacy(from: old, to: new) { fd in
+            seen.append("\(self.isFolder(fd) ? "folder" : "file") new:\(fm.fileExists(atPath: self.new.path)) old:\(fm.fileExists(atPath: self.old.path))")
+        }
+        XCTAssertEqual(seen, ["file new:false old:true", "folder new:true old:true"])
+        XCTAssertFalse(fm.fileExists(atPath: old.path))
+        XCTAssertTrue(Ledger(url: new).has("a"))
+        XCTAssertEqual(try fm.attributesOfItem(atPath: new.path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func testOldFileStaysWhenTheNewOneCannotBeWritten() throws {
+        Ledger.migrateLegacy(from: old, to: new) { _ in throw POSIXError(.EIO) }
+        XCTAssertTrue(Ledger(url: old).has("a"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: new.deletingLastPathComponent().path), [])
+    }
+
+    func testOldFileStaysWhenTheFolderCannotBeSynced() {
+        Ledger.migrateLegacy(from: old, to: new) { if self.isFolder($0) { throw POSIXError(.EINVAL) } }
+        XCTAssertTrue(Ledger(url: new).has("a"))
+        XCTAssertTrue(Ledger(url: old).has("a"))
+    }
+}
+
 final class DiagnosticsTests: XCTestCase {
     func testFileNamesNeverLeaveTheApp() {
         var c = cfg()
