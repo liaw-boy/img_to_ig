@@ -171,7 +171,7 @@ struct PublishView: View {
         if finished {
             Button("回到選擇圖片") { model.go(.select) }.buttonStyle(.igPrimary)
         } else {
-            Button("返回編輯內容") { model.go(.edit) }.buttonStyle(.igPlain).disabled(model.busy)
+            Button("返回編輯內容") { model.go(.edit) }.buttonStyle(.igPlain).disabled(model.refusal(.changeStep) != nil)
             Button(style == .darkroom ? "發佈 →" : "發佈…") { confirming = true }
                 .buttonStyle(.igPrimary).disabled(model.busy || model.publishProblem != nil)
         }

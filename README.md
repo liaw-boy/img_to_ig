@@ -385,7 +385,7 @@ macOS 對「簽章身分和建立項目時不同的 App」，讀取時會跳出�
 
 ```sh
 cd IGPubApp
-./scripts/verify.sh        # 編譯、單元測試、密鑰掃描、簽章檢查、啟動測試（提交前必跑）
+./scripts/verify.sh        # Python 與 Swift 測試、編譯、密鑰掃描、簽章檢查、啟動測試（提交前必跑）
 ./scripts/build_app.sh     # 產出 build/img_to_ig.app
 ./scripts/release.sh       # 打包 dist/ 裡的 img_to_ig-版本.zip、.dmg 與各自的 SHA-256（不會自己上傳）
 ```

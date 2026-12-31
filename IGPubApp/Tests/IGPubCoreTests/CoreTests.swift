@@ -1681,6 +1681,19 @@ final class LostPublishAnswerTests: XCTestCase {
         XCTAssertTrue(ledger.has(item.digest))
     }
 
+    func testInstagramsOwnTroubleIsNotARefusal() async throws {
+        for code in [1, 2, -1] {
+            let net = Net(publish: { _ in (400, #"{"error":{"code":\#(code),"message":"x"}}"#) }, status: Self.says("FINISHED"))
+            let (p, ledger) = setUp(net)
+            let item = try items()[0]
+            do { _ = try await p.publishSingles([item], log: { _ in }); XCTFail("must stop: \(code)") } catch {
+                XCTAssertTrue(error.localizedDescription.contains("無法確認"), "\(code): \(error.localizedDescription)")
+            }
+            XCTAssertTrue(ledger.mediaIds(for: [item.digest])[item.digest]?.hasPrefix(Ledger.unconfirmedPrefix) == true, "\(code)")
+            XCTAssertEqual(net.publishCalls, 1, "\(code)")
+        }
+    }
+
     func testCarouselWithLostAnswer() async throws {
         let list = try items()
         let (out, outLedger) = setUp(Net(publish: Self.timeout, status: Self.says("PUBLISHED")))
@@ -1714,6 +1727,71 @@ final class LostPublishAnswerTests: XCTestCase {
     }
 }
 
+final class LedgerDurabilityTests: XCTestCase {
+    private func isFolder(_ fd: Int32) -> Bool {
+        var s = stat()
+        return fstat(fd, &s) == 0 && s.st_mode & S_IFMT == S_IFDIR
+    }
+
+    func testFileIsSyncedBeforeItReplacesTheRecordAndTheFolderAfter() throws {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
+        let ledger = Ledger(url: u)
+        var seen: [String] = []
+        ledger.sync = { fd in seen.append((self.isFolder(fd) ? "folder" : "file") + (Ledger(url: u).has("a") ? " after" : " before")) }
+        try ledger.add(digests: ["a"], mediaId: "1", name: "a.jpg")
+        XCTAssertEqual(seen, ["file before", "folder after"])
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: u.path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func testFailedSyncKeepsTheOldRecordAndLeavesNothingBehind() throws {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
+        try Ledger(url: u).add(digests: ["old"], mediaId: "1", name: "a.jpg")
+        let ledger = Ledger(url: u)
+        ledger.sync = { _ in throw POSIXError(.EIO) }
+        XCTAssertThrowsError(try ledger.claim(digests: ["new"], containerId: "9", name: "b.jpg", expected: [:]))
+        XCTAssertEqual(Ledger(url: u).entries().map(\.id), ["old"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: u.deletingLastPathComponent().path).sorted(), ["p.json", "p.json.lock"])
+    }
+
+    func testDiskThatCannotSyncFoldersStillRecords() throws {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "/p.json")
+        let ledger = Ledger(url: u)
+        ledger.sync = { if self.isFolder($0) { throw POSIXError(.EINVAL) } }
+        try ledger.add(digests: ["a"], mediaId: "1", name: "a.jpg")
+        XCTAssertFalse(ledger.hasUnsaved)
+        XCTAssertTrue(Ledger(url: u).has("a"))
+    }
+}
+
+final class DiagnosticsTests: XCTestCase {
+    func testFileNamesNeverLeaveTheApp() {
+        var c = cfg()
+        c.bucket = "example-bucket"
+        let cases = [
+            ("上傳 a.jpg 失敗：連線逾時", "上傳 <file>.jpg 失敗：連線逾時"),
+            ("建立貼文 my summer photo.JPG 失敗：Instagram 錯誤 100", "建立貼文 <file>.jpg 失敗：Instagram 錯誤 100"),
+            ("等待 Instagram 處理 IMG (1).jpeg 失敗：x", "等待 Instagram 處理 <file>.jpeg 失敗：x"),
+            ("發佈 王小明's 生日：一，二.jpg 的結果無法確認", "發佈 <file>.jpg 的結果無法確認"),
+            ("建立 b 2.jpg 失敗：x", "建立 <file>.jpg 失敗：x"),
+            ("a b.jpg 和 c（1）.jpg 是同一張照片", "<file>.jpg 是同一張照片"),
+            ("my notes.txt：讀不到檔案", "<file>.txt：讀不到檔案"),
+            ("第一行\n名字 有 空格.txt 讀不到", "<file>.txt 讀不到"),
+            ("/Users/example/x 與 /Volumes/My Disk/y 在 https://h.example/a?b 的 example-bucket 123456789", "~/x 與 /Volumes/<磁碟>/y 在 <網址> 的 *** …"),
+            ("無", "無"),
+        ]
+        for (text, expected) in cases { XCTAssertEqual(scrub(text, c, home: "/Users/example"), expected) }
+    }
+}
+
+final class BusyRuleTests: XCTestCase {
+    func testEverythingListedWaitsForThePostAndNothingElseDoes() {
+        for rule in BusyRule.allCases {
+            XCTAssertNotNil(rule.refusal(publishing: true), "\(rule)")
+            XCTAssertNil(rule.refusal(publishing: false), "\(rule)")
+        }
+    }
+}
+
 final class AddPhotoTests: XCTestCase {
     func testAddAction() {
         let a = URL(fileURLWithPath: "/x/a.jpg"), b = URL(fileURLWithPath: "/x/b.jpg")
@@ -1737,6 +1815,30 @@ final class AddPhotoTests: XCTestCase {
         let p = try tempJPEG()
         try Data([0xEF, 0xBB, 0xBF, 0x61]).write(to: p.deletingPathExtension().appendingPathExtension("txt"))
         XCTAssertEqual(Files.captionText(for: p, defaultCaption: "").unicodeScalars.count, 1)
+    }
+
+    func testCaptionFileThatCannotBeReadIsReported() throws {
+        let p = try tempJPEG("my photo.jpg")
+        let side = p.deletingPathExtension().appendingPathExtension("txt"), fm = FileManager.default
+        XCTAssertEqual(Files.captionFile(for: p), .none)
+        try Data(" 文案\n".utf8).write(to: side)
+        XCTAssertEqual(Files.captionFile(for: p), .text("文案"))
+        try Data([0xA4, 0xE5, 0xAE, 0xD7]).write(to: side)      // Big5
+        XCTAssertEqual(Files.captionFile(for: p), .unreadable)
+        XCTAssertEqual(Files.captionText(for: p, defaultCaption: " dflt "), "dflt")
+        try Data("x".utf8).write(to: side)
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: side.path)
+        XCTAssertEqual(Files.captionFile(for: p), .unreadable)
+        try fm.removeItem(at: side)
+        try fm.createSymbolicLink(at: side, withDestinationURL: p)
+        XCTAssertEqual(Files.captionFile(for: p), .unreadable)
+    }
+
+    func testLongCaptionFileCutInsideACharacterIsNotCalledUnreadable() throws {
+        let p = try tempJPEG()
+        try Data(String(repeating: "文", count: 70_000).utf8).write(to: p.deletingPathExtension().appendingPathExtension("txt"))
+        guard case .text(let t) = Files.captionFile(for: p) else { return XCTFail("must be kept") }
+        XCTAssertGreaterThan(t.count, AppConfig.maxCaption)
     }
 
     func testTooLongCaptionFileIsKeptSoItBlocksPublishing() throws {

@@ -161,7 +161,7 @@ An update is installed only if it is newer, comes from GitHub, matches its SHA-2
 
 ```sh
 cd IGPubApp
-./scripts/verify.sh        # build, unit tests, secret scan, signature check, launch test
+./scripts/verify.sh        # Python and Swift tests, build, secret scan, signature check, launch test
 ./scripts/build_app.sh     # make build/img_to_ig.app
 ```
 

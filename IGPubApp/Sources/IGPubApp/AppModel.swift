@@ -13,6 +13,7 @@ struct PhotoItem: Identifiable {
     var thumbnail: NSImage?
     var bytes: Int = 0
     var captionFile: String?   // name of the sibling .txt the caption came from
+    var unreadCaptionFile: String?       // name of a sibling .txt that is there but could not be read
     var options = ItemOptions()          // alt text and tagged people
     var collaboratorsText = ""           // singles only; a carousel has its own
     var aiGenerated = false              // singles only
@@ -100,10 +101,10 @@ final class AppModel: ObservableObject {
     static let maxPerRunRange = 1...25
     static let maxMB = 8   // Instagram's JPEG limit
 
-    private let secrets: SecretStore = KeychainStore()
-    private let store = ConfigStore()
-    private let ledger = Ledger()
-    private let defaults = UserDefaults.standard
+    private let secrets: SecretStore
+    private let store: ConfigStore
+    private let ledger: Ledger
+    private let defaults: UserDefaults
 
     // setup
     @Published var draft: AppConfig { didSet { persistDraft() } }
@@ -174,7 +175,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    init() {
+    /// Tests pass their own stores: the defaults are the user's real Keychain, settings and record.
+    init(secrets: SecretStore = KeychainStore(), store: ConfigStore = ConfigStore(), ledger: Ledger = Ledger(),
+         defaults: UserDefaults = .standard) {
+        self.secrets = secrets
+        self.store = store
+        self.ledger = ledger
+        self.defaults = defaults
         let saved = store.load()
         config = saved
         carouselCaption = Self.trimmed(saved?.defaultCaption)
@@ -422,12 +429,16 @@ final class AppModel: ObservableObject {
                 continue
             case .add: break
             }
-            let cap = Files.captionText(for: u, defaultCaption: cfg.defaultCaption)
-            let txt = u.deletingPathExtension().appendingPathExtension("txt")
-            let fromFile = !cap.isEmpty && FileManager.default.fileExists(atPath: txt.path) ? txt.lastPathComponent : nil
+            let txt = u.deletingPathExtension().appendingPathExtension("txt").lastPathComponent
+            var cap = Self.trimmed(cfg.defaultCaption), fromFile: String?, unread: String?
+            switch Files.captionFile(for: u) {
+            case .none: break
+            case .text(let t): cap = t; fromFile = t.isEmpty ? nil : txt
+            case .unreadable: unread = txt
+            }
             let item = PhotoItem(url: u, digest: digest, caption: cap,
                                  alreadyPublished: done, posted: posted, thumbnail: Self.thumbnail(u), bytes: size,
-                                 captionFile: fromFile)
+                                 captionFile: fromFile, unreadCaptionFile: unread)
             items.append(item)
             if !done { picks.add([item.id]) }
         }
@@ -696,8 +707,11 @@ final class AppModel: ObservableObject {
         history = ledger.entries()
     }
 
+    /// Why something has to wait for the post that is going out; nil when it may go ahead.
+    func refusal(_ rule: BusyRule) -> String? { rule.refusal(publishing: busy) }
+
     func clearHistory() -> String? {
-        guard !busy else { return "正在發佈，請等發佈完成再清除" }
+        if let why = refusal(.clearHistory) { return why }
         do {
             try ledger.clear()
             reloadHistory()
@@ -710,7 +724,7 @@ final class AppModel: ObservableObject {
     /// Deletes Keychain items, config.json and app preferences (and optionally the shared ledger), then returns to
     /// the wizard. Returns an error message if something could not be removed.
     func removeAllData(clearLedger: Bool) -> String? {
-        guard !busy else { return "正在發佈，請等發佈完成再移除" }
+        if let why = refusal(.removeAllData) { return why }
         Task { await dropStaging() }          // best effort: delete the temporary copies while the keys are still in memory
         var problems: [String] = []
         var stillThere: [String] = []
@@ -743,7 +757,7 @@ final class AppModel: ObservableObject {
     // MARK: flow + staging
 
     func canGo(_ s: FlowStep) -> Bool {
-        guard !busy else { return false }
+        guard refusal(.changeStep) == nil else { return false }
         switch s {
         case .select: return true
         case .order, .edit: return !chosen.isEmpty
@@ -946,7 +960,7 @@ final class AppModel: ObservableObject {
         case .failed(_, let r?): release = r
         default: return
         }
-        guard !busy else { return }
+        guard refusal(.installUpdate) == nil else { return }
         reloadHistory()
         guard !unsavedPosts else {
             updateState = .failed("有貼文還沒寫入已發佈紀錄，更新會讓這筆紀錄遺失。請先到設定的發佈紀錄按「再寫入一次」。", release); return
@@ -993,17 +1007,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Removes identifying data from an error message before it leaves the app.
-    static func scrub(_ text: String, _ c: AppConfig) -> String {
-        let text = text.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-            .replacing(#/\/Volumes\/[^\/\n）]+/#, with: "/Volumes/<磁碟>")
-            .replacing(#/https?:\/\/[^\s"')]+/#, with: "<網址>")
-        var t = redact(text, c.userId, c.bucket, c.endpointHost)
-        t = t.replacing(#/\d{8,}/#, with: "…")
-        t = t.replacing(#/[^\s/\\:：；，。、！？「」（）()"']+\.(?i:jpe?g)/#, with: "<file>.jpg")
-        return t
-    }
-
     /// Plain-text diagnostics. Never includes tokens, keys, the endpoint or bucket.
     func diagnostics() -> String {
         let info = Bundle.main.infoDictionary
@@ -1026,7 +1029,7 @@ final class AppModel: ObservableObject {
             lines.append("草稿設定檢查：\(e)")
         }
         for n in SecretNames.all { lines.append("鑰匙圈 \(n)：\(secretPresent[n] == true ? "有" : "無")") }
-        lines.append("最近的錯誤：\(Self.scrub(lastError?.message ?? errorText ?? "無", config ?? draft))")
+        lines.append("最近的錯誤：\(scrub(lastError?.message ?? errorText ?? "無", config ?? draft))")
         return lines.joined(separator: "\n") + "\n"
     }
 

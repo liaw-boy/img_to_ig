@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             guard let model, !model.quittingForUpdate else { return .terminateNow }
             let message: String
-            if model.busy { message = "正在發佈，現在結束可能讓貼文發到一半、或之後被重複發佈。請等發佈完成再結束。" }
+            if let why = model.refusal(.quit) { message = why }
             else if model.isUpdating { message = "正在更新，完成後 App 會自動重新開啟。" }
             else {
                 if model.unsavedPosts { model.reloadHistory() }   // one more try to write them
@@ -144,7 +144,7 @@ struct UpdateActions: View {
                 .buttonStyle(.igText).keyboardShortcut(.cancelAction)
             if p.action != nil {
                 Button(p.actionLabel) { Task { await model.installUpdate() } }
-                    .buttonStyle(.igPrimary).keyboardShortcut(.defaultAction).disabled(model.busy)
+                    .buttonStyle(.igPrimary).keyboardShortcut(.defaultAction).disabled(model.refusal(.installUpdate) != nil)
             }
         }
     }
@@ -178,8 +178,8 @@ struct UpdateSheet: View {
                     if p.action == .install {
                         Text("更新檔會先檢查是同一個簽章身分簽的才安裝，完成後 App 會自動重新開啟。").igCallout()
                     }
-                    if p.action != nil && model.busy {
-                        Text("正在發佈，完成後才能更新。").igCallout()
+                    if p.action != nil, let why = model.refusal(.installUpdate) {
+                        Text(why).igCallout()
                     }
                     UpdateActions(p: p)
                 }

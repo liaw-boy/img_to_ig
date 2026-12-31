@@ -43,6 +43,17 @@ public struct URLSessionHTTP: HTTPClient {
     }
 }
 
+/// Removes identifying data from an error message before it leaves the app.
+public func scrub(_ text: String, _ c: AppConfig, home: String = NSHomeDirectory()) -> String {
+    let text = text.replacingOccurrences(of: home, with: "~")
+        .replacing(#/\/Volumes\/[^\/\n）]+/#, with: "/Volumes/<磁碟>")
+        .replacing(#/https?:\/\/[^\s"')]+/#, with: "<網址>")
+    let t = redact(text, c.userId, c.bucket, c.endpointHost).replacing(#/\d{8,}/#, with: "…")
+    // A file name may hold spaces, brackets or colons, so nothing marks where it starts: hide everything up to the
+    // last one, except which step it was.
+    return t.replacing(#/(?i)^(上傳 |建立貼文 |建立 |等待 Instagram 處理 |發佈 )?[\s\S]*\.(jpe?g|txt)/#) { "\($0.1 ?? "")<file>.\($0.2.lowercased())" }
+}
+
 public func redact(_ text: String, _ secrets: String...) -> String {
     var out = text
     for s in secrets where s.count >= 6 { out = out.replacingOccurrences(of: s, with: "***") }

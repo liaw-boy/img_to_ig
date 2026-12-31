@@ -335,7 +335,7 @@ private struct PrivacyTab: View {
                     Text(verbatim: updateStatus).font(Theme.Font.caption).foregroundStyle(Theme.ink3).lineLimit(2)
                     if let p = UpdatePresentation(model.updateState, current: model.currentVersion), p.action != nil {
                         Button(p.actionLabel) { Task { await model.installUpdate() } }
-                            .buttonStyle(.igPlainSmall).disabled(model.busy)
+                            .buttonStyle(.igPlainSmall).disabled(model.refusal(.installUpdate) != nil)
                     }
                 }
                 Text("檢查更新只會向 GitHub 查詢最新版本號，不會送出照片、帳號或 token。更新檔必須是同一個簽章身分簽的才會安裝。")
@@ -404,7 +404,7 @@ private struct PrivacyTab: View {
                     .igCallout()
                 Spacer(minLength: 0)
                 Button("清除紀錄…") { confirmClear = true }.buttonStyle(.igPlain)
-                    .disabled(model.history.isEmpty || model.busy)
+                    .disabled(model.history.isEmpty || model.refusal(.clearHistory) != nil)
             }
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .card(padding: Theme.cardPaddingCompact)
@@ -418,7 +418,7 @@ private struct PrivacyTab: View {
                     .igCallout()
             }
             Spacer(minLength: Theme.Space.m)
-            Button("移除所有資料…") { confirmRemove = true }.buttonStyle(.igDanger).disabled(model.busy)
+            Button("移除所有資料…") { confirmRemove = true }.buttonStyle(.igDanger).disabled(model.refusal(.removeAllData) != nil)
         }
         .card(padding: Theme.cardPaddingCompact, fill: Theme.dangerSoft, border: Theme.danger.opacity(0.35))
 

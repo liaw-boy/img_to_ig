@@ -2,6 +2,7 @@ import json
 import contextlib
 import io
 import os
+import stat
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -114,6 +115,33 @@ class LedgerTest(unittest.TestCase):
             with self.assertRaises(LedgerError):
                 led.add(["new"], "2", "b.jpg")
             self.assertFalse(real.exists())
+
+    def test_file_is_synced_before_it_replaces_the_record_and_the_folder_after(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, seen = Path(d) / "p.json", []
+
+            def sync(fd):
+                seen.append(("folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file", path.exists()))
+            with mock.patch("igpub.state._sync", sync):
+                Ledger(path).add(["abc"], "1", "a.jpg")
+            self.assertEqual(seen, [("file", False), ("folder", True)])
+
+    def test_failed_sync_keeps_the_old_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "p.json"
+            Ledger(path).add(["old"], "1", "a.jpg")
+            with mock.patch("igpub.state._sync", side_effect=OSError("disk")), self.assertRaises(LedgerError):
+                Ledger(path).claim(["new"], "9", "b.jpg", {})
+            self.assertEqual(list(Ledger(path).data["published"]), ["old"])
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["p.json", "p.json.lock"])
+
+    def test_disk_that_cannot_sync_folders_still_records(self):
+        def sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("not supported")
+        with tempfile.TemporaryDirectory() as d, mock.patch("igpub.state._sync", sync):
+            Ledger(Path(d) / "p.json").add(["abc"], "1", "a.jpg")
+            self.assertTrue(Ledger(Path(d) / "p.json").has("abc"))
 
     def test_undecodable_file_name_is_still_recorded(self):
         with tempfile.TemporaryDirectory() as d:
@@ -376,6 +404,17 @@ class CliTest(unittest.TestCase):
                 self.assertIn("could not be confirmed", err)
                 self.assertIn("publish only a.jpg again with --again", err)
                 self.assertTrue(Ledger(self.state).has(files.sha256(self.photo)))
+
+    def test_instagrams_own_trouble_is_not_a_refusal(self):
+        for code in (1, 2, -1):
+            with self.subTest(code=code):
+                self.state.unlink(missing_ok=True)
+                rc, err, fake = self.publish_with(*self.READY, (400, {"error": {"code": code, "message": "x"}}),
+                                                  *[(200, {"status_code": "FINISHED"})] * 4, (204, b""))
+                self.assertEqual(rc, 1)
+                self.assertIn("could not be confirmed", err)
+                self.assertEqual(self.sent(fake), 1)
+                self.assertIn("unconfirmed:C1", self.state.read_text())
 
     def test_recorded_before_the_request_so_a_crash_cannot_post_twice(self):
         digest, seen = files.sha256(self.photo), []

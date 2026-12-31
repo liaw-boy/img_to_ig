@@ -56,6 +56,10 @@ struct PostEditor: View {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 Text("文案").font(Theme.Font.label).foregroundStyle(Theme.ink)
                 CaptionEditor(text: captionBinding, label: "文案")
+                if !carousel, let file = shown.first?.unreadCaptionFile {   // a carousel never uses the .txt files
+                    Text("讀不到同名的 \(file)（可能沒有權限，或不是 UTF-8 文字檔），沒有帶入它的內容。發佈前請確認文案。")
+                        .font(Theme.Font.caption).foregroundStyle(Theme.warn)
+                }
                 Text("選填。按 Enter 換行，可以直接打 #主題標籤 和 @帳號（最多 30 個標籤、20 個 @）。")
                     .font(Theme.Font.caption).foregroundStyle(Theme.ink3)
             }

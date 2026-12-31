@@ -85,6 +85,7 @@ public final class Ledger: @unchecked Sendable {
     private var unsaved: [String: Any] = [:]
     private let legacy: URL?
     private let lock = NSLock()
+    var sync: (Int32) throws -> Void = Ledger.syncToDisk   // replaced in tests
 
     public convenience init(url: URL = Ledger.defaultURL) {
         self.init(url: url, legacy: url == Ledger.defaultURL ? Self.legacyURL : nil)
@@ -295,7 +296,30 @@ public final class Ledger: @unchecked Sendable {
 
     private func write(_ content: [String: Any], to target: URL) throws {
         let raw = try JSONSerialization.data(withJSONObject: content, options: [.prettyPrinted, .sortedKeys])
-        try raw.write(to: target, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        // Not Data's .atomic: it does not promise that the file, or its new name, survives a power cut.
+        let folder = target.deletingLastPathComponent()
+        let tmp = folder.appendingPathComponent(".ledger-\(UUID().uuidString)")
+        let fd = open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Self.posixError() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try file.write(contentsOf: raw)
+            try sync(fd)
+            try file.close()
+            guard rename(tmp.path, target.path) == 0 else { throw Self.posixError() }
+        } catch {
+            unlink(tmp.path)
+            throw error
+        }
+        // The record is in place by now, so a disk that cannot sync folders must not make this look like a failure.
+        let dir = open(folder.path, O_RDONLY | O_CLOEXEC)
+        if dir >= 0 { try? sync(dir); close(dir) }
     }
+
+    /// fsync alone may leave the data in the drive's own cache; not every disk supports F_FULLFSYNC. Same in igpub/state.py.
+    private static func syncToDisk(_ fd: Int32) throws {
+        if fcntl(fd, F_FULLFSYNC) != 0, fsync(fd) != 0 { throw posixError() }
+    }
+
+    private static func posixError() -> Error { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 }

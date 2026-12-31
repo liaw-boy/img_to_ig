@@ -69,18 +69,31 @@ public enum Files {
         (published || inLedger, picked && !inLedger)
     }
 
-    /// <name>.txt next to the photo, else the default. Too long text is kept, so that it is seen and shortened.
-    public static func captionText(for url: URL, defaultCaption: String) -> String {
-        var text = defaultCaption
+    public enum CaptionFile: Equatable { case none, text(String), unreadable }
+
+    /// What <name>.txt next to the photo says. Too long text is kept, so that it is seen and shortened.
+    public static func captionFile(for url: URL) -> CaptionFile {
         let side = url.deletingPathExtension().appendingPathExtension("txt")
-        if let a = try? FileManager.default.attributesOfItem(atPath: side.path),
-           a[.type] as? FileAttributeType == .typeRegular, let file = try? FileHandle(forReadingFrom: side) {
-            defer { try? file.close() }
-            if let data = try? file.read(upToCount: 200_000) ?? Data() {   // a bigger file is over the limit anyway
-                text = String(decoding: data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data, as: UTF8.self)
+        do {
+            guard try FileManager.default.attributesOfItem(atPath: side.path)[.type] as? FileAttributeType == .typeRegular else {
+                return .unreadable
             }
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let file = try FileHandle(forReadingFrom: side)
+            defer { try? file.close() }
+            let limit = 200_000   // a bigger file is over the caption limit anyway
+            var data = try file.read(upToCount: limit) ?? Data()
+            let cut = data.count == limit   // maybe in the middle of a character
+            if data.starts(with: [0xEF, 0xBB, 0xBF]) { data = data.dropFirst(3) }
+            guard let text = cut ? String(decoding: data, as: UTF8.self) : String(data: data, encoding: .utf8) else { return .unreadable }
+            return .text(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile { return .none }
+        catch { return .unreadable }
+    }
+
+    /// <name>.txt next to the photo, else the default.
+    public static func captionText(for url: URL, defaultCaption: String) -> String {
+        if case .text(let t) = captionFile(for: url) { return t }
+        return defaultCaption.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// An explicit caption wins, then <name>.txt next to the photo, then the default.

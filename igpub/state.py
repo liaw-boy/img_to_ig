@@ -18,6 +18,14 @@ def is_dangling(path: Path) -> bool:
     return any(p.is_symlink() and not p.exists() for p in (path, *path.parents))
 
 
+def _sync(fd: int) -> None:
+    """macOS: fsync alone may leave the data in the drive's own cache; not every disk supports F_FULLFSYNC. Same in Ledger.swift."""
+    try:
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    except (AttributeError, OSError):
+        os.fsync(fd)
+
+
 class Ledger:
     def __init__(self, path: Path):
         self.path = path
@@ -125,6 +133,8 @@ class Ledger:
         try:
             with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
                 json.dump(self.data, f, ensure_ascii=False, indent=1)
+                f.flush()
+                _sync(f.fileno())
             os.chmod(tmp, 0o600)
             os.replace(tmp, target)
         except BaseException:
@@ -133,3 +143,10 @@ class Ledger:
             except OSError:
                 pass
             raise
+        # The record is in place by now, so a disk that cannot sync folders must not make this look like a failure.
+        with contextlib.suppress(OSError):
+            folder = os.open(target.parent, os.O_RDONLY)
+            try:
+                _sync(folder)
+            finally:
+                os.close(folder)

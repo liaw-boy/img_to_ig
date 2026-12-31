@@ -8,5 +8,6 @@ let package = Package(
         .target(name: "IGPubCore"),
         .executableTarget(name: "IGPubApp", dependencies: ["IGPubCore"]),
         .testTarget(name: "IGPubCoreTests", dependencies: ["IGPubCore"]),
+        .testTarget(name: "IGPubAppTests", dependencies: ["IGPubApp", "IGPubCore"]),
     ]
 )
