@@ -16,14 +16,27 @@ LEGACY_STATE = Path("~/.igpub/published.json").expanduser()
 DEFAULT_STATE = Path(os.environ.get("IGPUB_STATE", "~/.img_to_ig/published.json")).expanduser()
 
 
+def _place_new(tmp: str, new: Path) -> None:
+    """Unlike a rename, never overwrites: the app may have moved the ledger and recorded a post in the meantime."""
+    try:
+        os.link(tmp, new)
+    except FileExistsError:
+        raise
+    except OSError as e:
+        raise LedgerError(f"could not move the old publish ledger to {new}: this disk refused a hard link "
+                          f"({e.strerror}). Nothing was published; move the old file there by hand") from e
+    os.unlink(tmp)
+
+
 def migrate_legacy_state(old: Path, new: Path) -> None:
-    """One-time move from the old ledger location; the old file goes only once the new one is safely on disk."""
+    """One-time move from the old ledger location; the old file goes only once the new one is safely on disk.
+    A new file that appears meanwhile wins, and the old one stays. Same in Ledger.swift."""
     if new.exists() or new.is_symlink() or not old.is_file() or old.is_symlink():
         return
     with contextlib.suppress(OSError):
         new.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(new.parent, 0o700)
-        if write_synced(new, old.read_bytes()):
+        if write_synced(new, old.read_bytes(), _place_new):
             old.unlink()
 
 

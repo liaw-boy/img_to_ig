@@ -1,5 +1,6 @@
 import json
 import contextlib
+import errno
 import io
 import os
 import stat
@@ -573,6 +574,7 @@ class LegacyMigrationTest(unittest.TestCase):
                 cli.migrate_legacy_state(old, new)
             self.assertEqual(seen, [("file", False, True), ("folder", True, True)])
             self.assertFalse(old.exists())
+            self.assertEqual([p.name for p in new.parent.iterdir()], ["p.json"])
 
     def test_old_file_stays_when_the_new_one_cannot_be_written(self):
         with tempfile.TemporaryDirectory() as d:
@@ -593,6 +595,30 @@ class LegacyMigrationTest(unittest.TestCase):
             cli.migrate_legacy_state(old, new)
             self.assertTrue(Ledger(new).has("abc"))
             self.assertTrue(Ledger(old).has("abc"))
+
+    def test_record_written_by_another_program_during_the_move_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, new = Path(d) / "old.json", Path(d) / "new" / "p.json"
+            old.write_text('{"published": {"abc": {}}}')
+
+            def app_was_faster(fd):   # after the check, before the new file is put in place
+                if not new.exists():
+                    new.write_text('{"published": {"abc": {}, "just posted": {}}}')
+            with mock.patch("igpub.state._sync", app_was_faster):
+                cli.migrate_legacy_state(old, new)
+            self.assertTrue(Ledger(new).has("just posted"))
+            self.assertTrue(old.exists())    # same as Ledger.swift
+            self.assertEqual([p.name for p in new.parent.iterdir()], ["p.json"])
+
+    def test_move_stops_on_a_disk_without_hard_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, new = Path(d) / "old.json", Path(d) / "new" / "p.json"
+            old.write_text('{"published": {"abc": {}}}')
+            with mock.patch("os.link", side_effect=OSError(errno.ENOTSUP, "not supported")), \
+                    self.assertRaisesRegex(LedgerError, "hard link.*by hand"):
+                cli.migrate_legacy_state(old, new)
+            self.assertTrue(Ledger(old).has("abc"))
+            self.assertEqual(list(new.parent.iterdir()), [])
 
     def test_state_keeps_existing_new_file(self):
         with tempfile.TemporaryDirectory() as d:

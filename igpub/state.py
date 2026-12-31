@@ -26,7 +26,7 @@ def _sync(fd: int) -> None:
         os.fsync(fd)
 
 
-def write_synced(target: Path, content: bytes) -> bool:
+def write_synced(target: Path, content: bytes, place=os.replace) -> bool:
     """Replaces the file so that a power cut leaves either the old or the new one, and raises if it could not.
     False: the file is in place, but this disk could not confirm its new name. Same in Ledger.swift."""
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".ledger-")   # O_EXCL, mode 0600
@@ -35,7 +35,7 @@ def write_synced(target: Path, content: bytes) -> bool:
             f.write(content)
             f.flush()
             _sync(f.fileno())
-        os.replace(tmp, target)
+        place(tmp, target)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
